@@ -6,6 +6,35 @@ All notable changes to ol-llm are recorded here. The format follows
 
 <!-- scriv-insert-here -->
 
+<a id='changelog-0.0.18'></a>
+## [0.0.18] - 2026-11-30
+
+### Added
+
+- Catalog entries for `openai:gpt-6-luna`, `openai:gpt-6-sol`, `azure:gpt-6-luna`, and `azure:gpt-6-sol`, so they build without the `model_status:uncataloged` tag and have a price in the spend rules. Both models are priced by prompt length, and the catalog records the price for prompts up to 272,000 tokens (#98).
+
+- A registry of note kinds, `python/src/ol_llm/memory/kinds.toml`, read with `ol_llm.memory.load_note_kinds()` (spec §5.5, "The note contract"). Each kind names the apps that may write it, its source (`stated`, `observed` or `inferred`), whether it carries a course key, a length limit, and whether the content gate's model check applies. `NoteKinds.to_json()` gives the JSON the Hindsight extension reads (#108).
+- Each kind fixes its subjects: a listed set (`subjects`), none, or `open_subjects` for any lowercase slug. `put`, `get` and `delete` refuse a subject the kind does not allow (#108).
+- `Note` carries `kind`, `source`, `subject`, `course`, `event_time` and `written_at`, and `Note.id` is its stored id, `<app>.<kind>[.<subject>]` (#108).
+- `list(kinds=...)` and `search(..., kinds=...)` read only the kinds asked for (#108).
+- `Memory(..., kinds=...)` and `build_memory(config, kinds=...)` take a registry, for tests of apps or kinds the released one does not list (#108).
+
+### Changed
+
+- The opik pin moves from 2.2.144 to 2.3.0. 2.2.144 caps `pydantic<=2.14.3`, and edx-platform master now pins `pydantic==2.14.4`, so ol-llm 0.0.17 does not resolve in an edxapp built from master; 2.3.0 caps `pydantic<=2.14.4`. Its other caps move too (e.g. `openai<=3.57.0`, `litellm<=1.110.2`, `sentry_sdk<=2.75.0`). The README's cap-override block has the same entries as for 2.2.144, so a uv consumer that copied it needs no change (#105).
+- The `mistral:mistral-large-latest` catalog price moves from $0.50/$1.50 to $0.70/$2.10 per million input/output tokens, Mistral Large 4's list price. Mistral deprecated Large 3 on 2026-10-31, and opik 2.3.0 prices the alias at the Large 4 rate. The spend rules now price it the same way (#105).
+
+- The `memory` extra moves to `hindsight-client` 1.3 (was 1.2), following the deployed Hindsight server, which is on 1.3.0. ol-llm's memory backend behaves the same. An application that also calls the generated client directly sees `RecallRequest.tag_groups` typed as `KnowledgeSearchRequestTagGroupsInner` (was `MentalModelTriggerInputTagGroupsInner`), and list calls whose `limit` is above 1000 are trimmed to 1000 by the server instead of refused by the client (#106).
+
+- Breaking: notes are addressed by kind and optional subject instead of a free key. `put(kind, text, *, event_time, subject=None, course=None, metadata=None)` refuses a kind the registry does not list for the writing app, a missing or extra course, text over the kind's limit, and an event time that is naive or in the future. `get(kind, *, subject=None, app=None)` and `delete(kind, *, subject=None)` replace the key-based calls (#108).
+- A `put` replaces the stored note of the same app, kind and subject unless its event is older; an older one is dropped (#108).
+- The Hindsight backend tags each note `kind:`, `source:` and, for a course kind, `course:`, sends the event time as the retain timestamp, and skips stored units without those tags, which includes every note written before this release. Deploy the Hindsight extension that accepts these tags before upgrading an app (#108).
+- Memory spans record `ol.memory.kind`, `ol.memory.subject`, `ol.memory.course`, `ol.memory.kinds` and `ol.memory.result_ids` in place of `ol.memory.key` and `ol.memory.result_keys` (#108).
+
+### Security
+
+- The `harness` extra moves to `pydantic-ai-harness` 0.71, which pins PydanticAI 2.71. Harness releases before 0.70 have two denial-of-service advisories: the `jwt` secret-redaction pattern, which `redact_secrets` and `secret_data()` use by default, backtracks in time quadratic in the text it scans (GHSA-5m5q-5qj4-gx9h), and `ToolOutputLimits(strip_ansi=True)` does the same on a long line of unterminated escape sequences (GHSA-m4cr-m4qc-9hh3). The fixed `jwt` pattern no longer matches a JWT whose header segment contains `-eyJ`. 0.69 renames the `subagents`, `filesystem` and `spend` harness packages to their capability names, renames `DockerSandbox` to `DockerContainer` (the old name is a deprecated alias) and `BubblewrapSandbox` to `BubblewrappedWorkspace`, and 0.71 renames `PeerNetwork` to `PeerConnection`. The PydanticAI 2.69 to 2.71 release notes list the other compatibility changes (#103).
+
 <a id='changelog-0.0.17'></a>
 ## [0.0.17] - 2026-11-18
 
