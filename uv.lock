@@ -1070,7 +1070,7 @@ wheels = [
 
 [[package]]
 name = "hindsight-client"
-version = "1.2.1"
+version = "1.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "aiohttp" },
@@ -1081,9 +1081,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "yarl" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/ba/83/a9626ebeb43c0bd03d5173adc31ea3e2e7a32939ef1043dff435fa3cd913/hindsight_client-1.2.1.tar.gz", hash = "sha256:251c545fa2890997db4e5c447c2d971df4333a73a1ce60560ae5eabc7fe23106", size = 223936, upload-time = "2026-11-10T14:03:08.129Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2d/9c/952432e88d250e7d99b7a2bf756119932925a45defc0bbd2f2ba93aeb3ba/hindsight_client-1.3.0.tar.gz", hash = "sha256:e5888dd9dcc8d48aa6253d9aff1fc9b47f4b85ddf0003c24a51f0dab3d22c6fc", size = 250721, upload-time = "2026-11-24T13:05:04.587Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/14/26/17820f9235864422b6d058eb17ffc6f339f0241abf13a567057d2730e143/hindsight_client-1.2.1-py3-none-any.whl", hash = "sha256:d02a7768a581f65db26a688e3b83677c258cc19fc1b9a3325b60a49dd2f271d9", size = 480357, upload-time = "2026-11-10T14:03:06.461Z" },
+    { url = "https://files.pythonhosted.org/packages/99/1b/9aeea8e31c7201723ecf59ebf21d97c7d2a56bf6ca94b2f6d6d00f5bbbc3/hindsight_client-1.3.0-py3-none-any.whl", hash = "sha256:3d809506e274e38ecd5f16ec351399bb181c6c637bbf73769048c8c7727f7665", size = 544630, upload-time = "2026-11-24T13:05:03.06Z" },
 ]
 
 [[package]]
@@ -2094,7 +2094,7 @@ pydantic-ai = [
 [package.metadata]
 requires-dist = [
     { name = "certifi", specifier = ">=2026.10.19" },
-    { name = "hindsight-client", marker = "extra == 'memory'", specifier = ">=1.2,<1.3" },
+    { name = "hindsight-client", marker = "extra == 'memory'", specifier = ">=1.3,<1.4" },
     { name = "httpx", specifier = ">=0.28" },
     { name = "httpx2", specifier = ">=2.13" },
     { name = "jinja2", specifier = ">=3.1.6" },
