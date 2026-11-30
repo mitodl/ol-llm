@@ -3,9 +3,14 @@
 The service's own extensions enforce everything here (ol-infrastructure
 ``applications/hindsight``); this client only builds requests they accept. A
 learner's bank is ``u-<sub>``, where ``sub`` is the learner token's subject. A
-general memory ``<name>`` is the bank ``g-<name>``. Every write carries the tag
-``app:<app>`` and the document id ``<app>.<key>``, so a second ``put`` of a key
-replaces the first, and the server refuses one app changing another's note.
+general memory ``<name>`` is the bank ``g-<name>``.
+
+A note is one document, ``<app>.<kind>[.<subject>]``, tagged ``app:<app>``,
+``kind:<kind>``, ``source:<source>`` and, for a kind that takes one,
+``course:<course key>`` (spec §5.5). Its event time is the retain ``timestamp``,
+which the service stores as each unit's ``mentioned_at``; its write time is the
+unit's ``updated_at``. A second ``put`` of the same document replaces the note
+unless its event is older, and the server refuses one app changing another's note.
 
 It sends with ``hindsight-client``'s generated API (the ``memory`` extra), which
 takes the bearer token per call, so one ``ApiClient`` per event loop serves every
@@ -22,9 +27,10 @@ import json
 import logging
 import re
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from datetime import datetime
 from functools import partial
-from typing import Any, TypeVar
+from typing import Any, TypeVar, get_args
 
 import httpx2
 from hindsight_client_api.api.banks_api import BanksApi
@@ -42,8 +48,10 @@ from hindsight_client_api.models.list_memory_units_response import (
     ListMemoryUnitsResponse,
 )
 from hindsight_client_api.models.memory_item import MemoryItem
+from hindsight_client_api.models.memory_unit_list_item import MemoryUnitListItem
 from hindsight_client_api.models.recall_request import RecallRequest
 from hindsight_client_api.models.retain_request import RetainRequest
+from hindsight_client_api.models.timestamp import Timestamp
 
 from ol_llm.loops import LoopLocal
 from ol_llm.memory.errors import (
@@ -62,9 +70,12 @@ from ol_llm.memory.interface import (
     LearnerCredential,
     Note,
     NoteStore,
+    NoteWrite,
     ServiceCredential,
     TokenSource,
+    note_id,
 )
+from ol_llm.memory.kinds import Source
 
 _R = TypeVar("_R")
 
@@ -285,19 +296,59 @@ class _NotANote(Exception):  # noqa: N818 - private, never raised to callers
     """A memory unit no app wrote through this library, e.g. a consolidated one."""
 
 
-def _writer(tags: Sequence[str] | None) -> str:
-    apps = [tag.removeprefix("app:") for tag in tags or [] if tag.startswith("app:")]
-    if len(apps) != 1:
-        msg = f"{len(apps)} app tags, not exactly one"
+def _tag(tags: Sequence[str], prefix: str, *, required: bool = True) -> str | None:
+    values = [tag.removeprefix(prefix) for tag in tags if tag.startswith(prefix)]
+    if len(values) > 1 or (required and not values):
+        msg = f"{len(values)} {prefix} tags"
         raise _NotANote(msg)
-    return apps[0]
+    return values[0] if values else None
 
 
-def _key(document_id: str | None, app: str) -> str:
-    if not (document_id or "").startswith(f"{app}."):
-        msg = f"a document id outside {app}.*"
+def _subject(document_id: str | None, app: str, kind: str) -> str | None:
+    """Return the subject from a document id ``<app>.<kind>[.<subject>]``."""
+    stored = document_id or ""
+    if stored == note_id(app, kind, None):
+        return None
+    prefix = f"{note_id(app, kind, None)}."
+    subject = stored.removeprefix(prefix)
+    if not stored.startswith(prefix) or "." in subject or not subject:
+        msg = f"a document id outside {prefix}*"
         raise _NotANote(msg)
-    return (document_id or "").removeprefix(f"{app}.")
+    return subject
+
+
+def _time(value: str | None, field_name: str) -> datetime:
+    if not value:
+        msg = f"no {field_name}"
+        raise _NotANote(msg)
+    return datetime.fromisoformat(value)
+
+
+class _Ident:
+    """Which note a memory unit belongs to, from a listed unit or a recall result.
+
+    Everything both carry is checked here, so a unit that is not a note is
+    skipped at recall rather than read and skipped later.
+    """
+
+    def __init__(self, item: Any) -> None:  # noqa: ANN401 - two generated models
+        tags = list(item.tags or [])
+        self.app = str(_tag(tags, "app:"))
+        self.kind = str(_tag(tags, "kind:"))
+        self.subject = _subject(item.document_id, self.app, self.kind)
+        source = _tag(tags, "source:")
+        if source not in get_args(Source):
+            msg = f"source {source!r}"
+            raise _NotANote(msg)
+        self.source: Source = source  # type: ignore[assignment]
+        self.course = _tag(tags, "course:", required=False)
+        # Each chunk's mentioned_at is the retain timestamp plus a per-chunk
+        # offset, so the earliest is the event time.
+        self.event_time = _time(item.mentioned_at, "mentioned_at")
+
+    @property
+    def id(self) -> str:
+        return note_id(self.app, self.kind, self.subject)
 
 
 def _chunk_index(chunk_id: str | None) -> int:
@@ -317,28 +368,33 @@ def _metadata(metadata: Mapping[str, object] | None) -> dict[str, str]:
     return {str(k): str(v) for k, v in (metadata or {}).items()}
 
 
-class _Unit:
-    """What a note is built from, from a listed memory unit or a recall result."""
+class _Unit(_Ident):
+    """What a note is built from: one listed memory unit."""
 
-    def __init__(self, item: Any) -> None:  # noqa: ANN401 - two generated models
-        self.app = _writer(item.tags)
-        self.key = _key(item.document_id, self.app)
+    def __init__(self, item: MemoryUnitListItem) -> None:
+        super().__init__(item)
         self.index = _chunk_index(item.chunk_id)
         self.text = str(item.text or "")
         self.metadata = _metadata(item.metadata)
+        self.written_at = _time(item.updated_at, "updated_at")
 
 
-def _readable(items: Sequence[Any]) -> builtins.list[tuple[Any, _Unit]]:
-    """Pair each item with its unit, skipping (and logging) any that is not a note.
+_I = TypeVar("_I", bound=_Ident)
 
-    One such unit (consolidation, were it turned on, or a write that bypassed the
-    library) must not fail every read of the learner's memory. Only its id is
-    logged, never its text.
+
+def _readable(
+    items: Sequence[Any], read: Callable[[Any], _I]
+) -> builtins.list[tuple[Any, _I]]:
+    """Pair each item with what ``read`` makes of it, skipping any that is not a note.
+
+    One such unit (consolidation, were it turned on, a write from before the note
+    contract, or one that bypassed the library) must not fail every read of the
+    learner's memory. Only its id is logged, never its text.
     """
     readable = []
     for item in items:
         try:
-            readable.append((item, _Unit(item)))
+            readable.append((item, read(item)))
         except _NotANote as exc:
             log.warning("Skipping memory unit %s: %s", item.id, exc)
     return readable
@@ -351,20 +407,34 @@ def _notes(units: builtins.list[_Unit]) -> builtins.list[Note]:
     strips whitespace at chunk boundaries, so a reassembled note has its text in
     order but not always the original whitespace where it was split.
     """
-    grouped: dict[tuple[str, str], builtins.list[_Unit]] = {}
+    grouped: dict[str, builtins.list[_Unit]] = {}
     for unit in units:
-        grouped.setdefault((unit.app, unit.key), []).append(unit)
-    return [
-        Note(
-            key=key,
-            text="\n".join(
-                unit.text for unit in sorted(units, key=lambda unit: unit.index)
-            ),
-            app=app,
-            metadata=units[0].metadata,
+        grouped.setdefault(unit.id, []).append(unit)
+    notes = []
+    for chunks in grouped.values():
+        ordered = sorted(chunks, key=lambda unit: unit.index)
+        first = ordered[0]
+        notes.append(
+            Note(
+                kind=first.kind,
+                source=first.source,
+                subject=first.subject,
+                course=first.course,
+                event_time=min(unit.event_time for unit in ordered),
+                written_at=max(unit.written_at for unit in ordered),
+                text="\n".join(unit.text for unit in ordered),
+                app=first.app,
+                metadata=first.metadata,
+            )
         )
-        for (app, key), units in grouped.items()
-    ]
+    return notes
+
+
+def _kind_tags(kinds: Sequence[str] | None) -> dict[str, Any]:
+    """Return the filter arguments for ``kinds``: any of the tags, untagged excluded."""
+    if kinds is None:
+        return {}
+    return {"tags": [f"kind:{kind}" for kind in kinds], "tags_match": "any_strict"}
 
 
 class _Notes:
@@ -383,14 +453,16 @@ class _Notes:
         self._credential = credential
         self._recall_max_tokens = recall_max_tokens
 
-    async def put(
-        self, key: str, text: str, *, metadata: Mapping[str, str] | None = None
-    ) -> None:
+    async def put(self, note: NoteWrite) -> None:
+        tags = [f"app:{self._app}", f"kind:{note.kind}", f"source:{note.source}"]
+        if note.course is not None:
+            tags.append(f"course:{note.course}")
         item = MemoryItem(
-            content=Content(text),
-            document_id=f"{self._app}.{key}",
-            tags=[f"app:{self._app}"],
-            metadata=dict(metadata) if metadata else None,
+            content=Content(note.text),
+            timestamp=Timestamp(note.event_time),
+            document_id=note_id(self._app, note.kind, note.subject),
+            tags=tags,
+            metadata=dict(note.metadata) if note.metadata else None,
         )
         request = RetainRequest(items=[item])
         await self._api.send(
@@ -407,6 +479,7 @@ class _Notes:
         call: dict[str, Any],
         *,
         document_id: str | None,
+        kinds: Sequence[str] | None,
         offset: int,
     ) -> ListMemoryUnitsResponse:
         return await MemoryApi(client).list_memories(
@@ -414,18 +487,24 @@ class _Notes:
             document_id=document_id,
             limit=MEMORIES_PAGE_SIZE,
             offset=offset,
+            **_kind_tags(kinds),
             **call,
         )
 
     async def _units(
-        self, operation: str, document_id: str | None = None
+        self,
+        operation: str,
+        document_id: str | None = None,
+        kinds: Sequence[str] | None = None,
     ) -> builtins.list[_Unit] | None:
         """Return every memory unit the listing matches, or ``None`` with no bank."""
         units: builtins.list[_Unit] = []
         listed = 0
         while True:
             page = await self._api.send(
-                partial(self._page, document_id=document_id, offset=listed),
+                partial(
+                    self._page, document_id=document_id, kinds=kinds, offset=listed
+                ),
                 operation=operation,
                 credential=self._credential,
                 missing_ok=True,
@@ -433,23 +512,33 @@ class _Notes:
             if page is None:
                 return None
             listed += len(page.items)
-            units.extend(unit for _, unit in _readable(page.items))
+            units.extend(unit for _, unit in _readable(page.items, _Unit))
             if not page.items or listed >= page.total:
                 return units
 
-    async def get(self, key: str, *, app: str | None = None) -> Note:
-        writer = app or self._app
-        units = await self._units("get", f"{writer}.{key}")
+    async def get(
+        self, kind: str, *, subject: str | None = None, app: str | None = None
+    ) -> Note:
+        wanted = note_id(app or self._app, kind, subject)
+        units = await self._units("get", wanted)
         if not units:
-            msg = f"no note {key!r} from {writer}"
+            msg = f"no note {wanted!r}"
             raise MemoryNotFound(msg, operation="get", status_code=404)
         [note] = _notes(units)
         return note
 
     async def search(
-        self, query: str, *, limit: int = DEFAULT_SEARCH_LIMIT
+        self,
+        query: str,
+        *,
+        kinds: Collection[str] | None = None,
+        limit: int = DEFAULT_SEARCH_LIMIT,
     ) -> builtins.list[Note]:
-        request = RecallRequest(query=query, max_tokens=self._recall_max_tokens)
+        request = RecallRequest(
+            query=query,
+            max_tokens=self._recall_max_tokens,
+            **_kind_tags(None if kinds is None else sorted(kinds)),
+        )
         response = await self._api.send(
             lambda client, call: MemoryApi(client).recall_memories(
                 self._bank, request, **call
@@ -463,16 +552,16 @@ class _Notes:
         # Recall answers with units, best first, and a chunked note's chunks are
         # separate units, so keep each note's best score, then read the matched
         # notes whole.
-        best: dict[tuple[str, str], float | None] = {}
-        for result, unit in _readable(response.results):
-            if (unit.app, unit.key) not in best:
-                best[unit.app, unit.key] = (
+        best: dict[str, float | None] = {}
+        for result, ident in _readable(response.results, _Ident):
+            if ident.id not in best:
+                best[ident.id] = (
                     None if result.scores is None else float(result.scores.final)
                 )
             if len(best) == limit:
                 break
         notes = await asyncio.gather(
-            *(self._units("search", f"{app}.{key}") for app, key in best)
+            *(self._units("search", stored_id) for stored_id in best)
         )
         # A note deleted between the recall and the read is left out.
         return [
@@ -481,18 +570,21 @@ class _Notes:
             for note in _notes(units or [])
         ]
 
-    async def delete(self, key: str) -> None:
+    async def delete(self, kind: str, *, subject: str | None = None) -> None:
         await self._api.send(
             lambda client, call: DocumentsApi(client).delete_document(
-                self._bank, f"{self._app}.{key}", **call
+                self._bank, note_id(self._app, kind, subject), **call
             ),
             operation="delete",
             credential=self._credential,
             missing_ok=True,
         )
 
-    async def list(self) -> builtins.list[Note]:
-        return _notes(await self._units("list") or [])
+    async def list(
+        self, *, kinds: Collection[str] | None = None
+    ) -> builtins.list[Note]:
+        wanted = None if kinds is None else sorted(kinds)
+        return _notes(await self._units("list", kinds=wanted) or [])
 
 
 async def _cancel(

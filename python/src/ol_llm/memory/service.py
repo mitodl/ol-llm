@@ -2,15 +2,20 @@
 
 Every operation gets a span with the §4 attribution fields (app, use case,
 environment, and the per-call ``Attribution``), so recall is visible in the calling
-trace. Keys, apps and counts are recorded always. Note text, queries and metadata
-are recorded only when ``include_content`` is on.
+trace. Kinds, subjects, courses, apps and counts are recorded always: they come from
+the kind registry and the writer's closed sets. Note text, queries and metadata are
+recorded only when ``include_content`` is on.
+
+Every ``put`` is checked against the kind registry (spec §5.5) before it reaches
+the backend, and the deployed service checks it again.
 """
 
 import builtins
 import json
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from opentelemetry.trace import Span
@@ -27,10 +32,17 @@ from ol_llm.memory.interface import (
     MemoryBackend,
     Note,
     NoteStore,
+    NoteWrite,
     ServiceCredential,
     TokenSource,
     check_general_name,
-    check_key,
+)
+from ol_llm.memory.kinds import (
+    KindScope,
+    NoteKind,
+    NoteKinds,
+    check_course,
+    load_note_kinds,
 )
 from ol_llm.memory.tokens import TokenExchange
 from ol_llm.policy import _NAME
@@ -40,14 +52,19 @@ from ol_llm.tracing import include_content, tracer_provider
 
 Scope = Literal["learner", "general", "admin"]
 
+MAX_CLOCK_SKEW = timedelta(minutes=1)
+"""How far past now an event time may be. A later one is refused: it would also
+stop every correction until that time, since an older event never replaces a note."""
+
 _AttributeValue = str | int | float | bool | Sequence[str]
 
 
 @dataclass(frozen=True, kw_only=True)
 class _Call:
-    """Who is calling, for the spans and the capability checks."""
+    """Who is calling, for the spans, the capability checks and the registry."""
 
     backend: MemoryBackend
+    kinds: NoteKinds
     use_case: str
     attribution: Attribution
     scope: Scope
@@ -57,6 +74,81 @@ class _Call:
         if capability not in self.backend.capabilities:
             msg = f"the {self.backend.name} memory backend does not support {operation}"
             raise MemoryUnsupported(msg, operation=operation)
+
+    def registered(self, name: str) -> NoteKind:
+        """Return the kind ``name``, refusing one the registry does not list."""
+        if (kind := self.kinds.get(name)) is None:
+            msg = f"not registered note kinds: {name}"
+            raise ValueError(msg)
+        return kind
+
+    def readable(self, kinds: Collection[str] | None) -> builtins.list[str] | None:
+        """Return ``kinds`` as a list, refusing a name the registry does not list."""
+        if kinds is None:
+            return None
+        if isinstance(kinds, str):
+            msg = f"kinds is a collection of kind names, not the string {kinds!r}"
+            raise TypeError(msg)
+        if not kinds:
+            # Hindsight drops an empty tag filter and returns every kind.
+            msg = "kinds is empty; pass None to read every kind"
+            raise ValueError(msg)
+        unknown = sorted(set(kinds) - set(self.kinds.kinds))
+        if unknown:
+            msg = f"not registered note kinds: {', '.join(unknown)}"
+            raise ValueError(msg)
+        return sorted(kinds)
+
+    def write(  # noqa: PLR0913 - the note contract's fields
+        self,
+        kind_name: str,
+        text: str,
+        *,
+        event_time: datetime,
+        subject: str | None,
+        course: str | None,
+        metadata: Mapping[str, str] | None,
+    ) -> NoteWrite:
+        """Check a note against the registry and return what the backend stores."""
+        scope: KindScope = "general" if self.scope == "general" else "learner"
+        kind = self.kinds.writable(kind_name, app=self.backend.app, scope=scope)
+        kind.check_subject(subject)
+        if kind.course and course is None:
+            msg = f"{kind.name!r} notes carry a course"
+            raise ValueError(msg)
+        if not kind.course and course is not None:
+            msg = f"{kind.name!r} notes do not carry a course"
+            raise ValueError(msg)
+        if course is not None:
+            check_course(course)
+        if not text.strip():
+            msg = "a note has text"
+            raise ValueError(msg)
+        if len(text) > kind.max_chars:
+            msg = (
+                f"{kind.name!r} notes are at most {kind.max_chars} characters, "
+                f"not {len(text)}"
+            )
+            raise ValueError(msg)
+        if event_time.tzinfo is None or event_time.utcoffset() is None:
+            msg = "event_time must be timezone-aware"
+            raise ValueError(msg)
+        # In UTC, so every comparison is between instants: two datetimes sharing a
+        # tzinfo compare by wall clock and ignore fold, which gets a DST fall-back
+        # wrong.
+        event_time = event_time.astimezone(UTC)
+        if event_time > datetime.now(UTC) + MAX_CLOCK_SKEW:
+            msg = "event_time is in the future"
+            raise ValueError(msg)
+        return NoteWrite(
+            kind=kind.name,
+            source=kind.source,
+            subject=subject,
+            course=course,
+            event_time=event_time,
+            text=text,
+            metadata=dict(metadata or {}),
+        )
 
     @contextmanager
     def span(
@@ -108,7 +200,7 @@ def _record_notes(span: Span | None, notes: Sequence[Note]) -> None:
     span.set_attributes(
         {
             attrs.MEMORY_RESULTS_COUNT: len(notes),
-            attrs.MEMORY_RESULT_KEYS: [f"{note.app}.{note.key}" for note in notes],
+            attrs.MEMORY_RESULT_IDS: [note.id for note in notes],
         }
     )
     if include_content():
@@ -117,8 +209,9 @@ def _record_notes(span: Span | None, notes: Sequence[Note]) -> None:
             json.dumps(
                 [
                     {
-                        "app": note.app,
-                        "key": note.key,
+                        "id": note.id,
+                        "source": note.source,
+                        "event_time": note.event_time.isoformat(),
                         "text": note.text,
                         "score": note.score,
                     }
@@ -126,6 +219,17 @@ def _record_notes(span: Span | None, notes: Sequence[Note]) -> None:
                 ]
             ),
         )
+
+
+def _identity(
+    kind: str, subject: str | None, course: str | None = None
+) -> dict[str, _AttributeValue]:
+    recorded: dict[str, _AttributeValue] = {attrs.MEMORY_KIND: kind}
+    if subject is not None:
+        recorded[attrs.MEMORY_SUBJECT] = subject
+    if course is not None:
+        recorded[attrs.MEMORY_COURSE] = course
+    return recorded
 
 
 class _Notes:
@@ -140,85 +244,135 @@ class _Notes:
         """The app this handle writes as."""
         return self._call.backend.app
 
-    async def put(
-        self, key: str, text: str, *, metadata: Mapping[str, str] | None = None
+    async def put(  # noqa: PLR0913 - the note contract's fields
+        self,
+        kind: str,
+        text: str,
+        *,
+        event_time: datetime,
+        subject: str | None = None,
+        course: str | None = None,
+        metadata: Mapping[str, str] | None = None,
     ) -> None:
-        """Store or replace this app's note ``key``. There is no update in place.
+        """Store this app's note, replacing one of the same kind and subject.
 
-        :param key: the note's key: lowercase letters, digits, ``_`` and ``-``.
-            Never learner content; the service does not redact keys.
-        :param text: the note.
+        A note whose event is older than the stored note's is dropped, so a
+        delayed retry cannot overwrite newer evidence. There is no update in place.
+
+        :param kind: a kind the registry lists for this app, e.g.
+            ``stated-preference``. It fixes the note's source.
+        :param text: the note, within the kind's length limit.
+        :param event_time: when what the note describes happened; for an
+            inferred note, the time of its oldest evidence. Timezone-aware, and
+            never defaulted: pass the event's own time, not the time of writing.
+        :param subject: what the note is about, for a kind that holds many
+            notes, e.g. a bot or a topic. Lowercase letters, digits, ``_`` and
+            ``-``; never learner content, since the service does not redact it.
+        :param course: the course key, e.g. ``course-v1:MITx+6.00x+1T2026``;
+            required for a kind that takes one, refused for any other.
         :param metadata: stored with the note; redacted like the text.
-        :raises ValueError: if the key is not valid.
+        :raises ValueError: if the registry does not let this app write the kind
+            here, or a field breaks its rule.
         :raises MemoryFenced: while the learner's memory is being forgotten.
         :raises MemoryForbidden: if this credential may not write here.
         """
-        check_key(key)
+        note = self._call.write(
+            kind,
+            text,
+            event_time=event_time,
+            subject=subject,
+            course=course,
+            metadata=metadata,
+        )
         content = {attrs.MEMORY_TEXT: text}
         if metadata:
             content[attrs.MEMORY_METADATA] = json.dumps(dict(metadata))
-        with self._call.span("put", {attrs.MEMORY_KEY: key}, content):
-            await self._store.put(key, text, metadata=metadata)
+        with self._call.span("put", _identity(kind, subject, course), content):
+            await self._store.put(note)
 
-    async def get(self, key: str, *, app: str | None = None) -> Note:
-        """Return the note ``key`` written by ``app``, this app when omitted.
+    async def get(
+        self, kind: str, *, subject: str | None = None, app: str | None = None
+    ) -> Note:
+        """Return the note of ``kind`` and ``subject`` written by ``app``.
 
-        :param key: the note's key.
-        :param app: the app that wrote it.
+        :param kind: the note's kind.
+        :param subject: the note's subject, for a kind that holds many notes.
+        :param app: the app that wrote it; this app when omitted.
         :returns: the note.
         :rtype: Note
+        :raises ValueError: if the kind is not registered or the subject is not
+            valid.
         :raises MemoryNotFound: if there is no such note.
         """
-        check_key(key)
+        self._call.registered(kind).check_subject(subject)
         writer = app or self.app
         with self._call.span(
-            "get", {attrs.MEMORY_KEY: key, attrs.MEMORY_WRITER: writer}
+            "get", {**_identity(kind, subject), attrs.MEMORY_WRITER: writer}
         ) as span:
-            note = await self._store.get(key, app=writer)
+            note = await self._store.get(kind, subject=subject, app=writer)
             _record_notes(span, [note])
         return note
 
     async def search(
-        self, query: str, *, limit: int = DEFAULT_SEARCH_LIMIT
+        self,
+        query: str,
+        *,
+        kinds: Collection[str] | None = None,
+        limit: int = DEFAULT_SEARCH_LIMIT,
     ) -> builtins.list[Note]:
         """Return up to ``limit`` notes most relevant to ``query``, best first.
 
         :param query: what to look for.
+        :param kinds: the kinds to search; every kind when omitted.
         :param limit: the most notes to return.
         :returns: the notes, each with its score.
         :rtype: list[Note]
-        :raises ValueError: if ``limit`` is not positive.
+        :raises ValueError: if ``limit`` is not positive or a kind is not
+            registered.
         :raises MemoryUnsupported: if the backend cannot search.
         """
         if limit < 1:
             msg = f"limit must be positive, not {limit}"
             raise ValueError(msg)
+        wanted = self._call.readable(kinds)
         self._call.require("search", "search")
-        with self._call.span(
-            "search", {attrs.MEMORY_LIMIT: limit}, {attrs.MEMORY_QUERY: query}
-        ) as span:
-            notes = await self._store.search(query, limit=limit)
+        recorded: dict[str, _AttributeValue] = {attrs.MEMORY_LIMIT: limit}
+        if wanted is not None:
+            recorded[attrs.MEMORY_KINDS] = wanted
+        with self._call.span("search", recorded, {attrs.MEMORY_QUERY: query}) as span:
+            notes = await self._store.search(query, kinds=wanted, limit=limit)
             _record_notes(span, notes)
         return notes
 
-    async def delete(self, key: str) -> None:
-        """Delete this app's note ``key``. Deleting a missing note is not an error.
+    async def delete(self, kind: str, *, subject: str | None = None) -> None:
+        """Delete this app's note. Deleting a missing note is not an error.
 
-        :param key: the note's key.
+        :param kind: the note's kind.
+        :param subject: the note's subject, for a kind that holds many notes.
+        :raises ValueError: if the kind is not registered or the subject is not
+            valid.
         :raises MemoryForbidden: if this credential may not write here.
         """
-        check_key(key)
-        with self._call.span("delete", {attrs.MEMORY_KEY: key}):
-            await self._store.delete(key)
+        self._call.registered(kind).check_subject(subject)
+        with self._call.span("delete", _identity(kind, subject)):
+            await self._store.delete(kind, subject=subject)
 
-    async def list(self) -> builtins.list[Note]:
-        """Return every note, every app's.
+    async def list(
+        self, *, kinds: Collection[str] | None = None
+    ) -> builtins.list[Note]:
+        """Return every note of ``kinds``, every app's.
 
+        :param kinds: the kinds to list; every kind when omitted.
         :returns: the notes.
         :rtype: list[Note]
+        :raises ValueError: if a kind is not registered.
         """
-        with self._call.span("list") as span:
-            notes = await self._store.list()
+        wanted = self._call.readable(kinds)
+        recorded: dict[str, _AttributeValue] = {}
+        if wanted is not None:
+            recorded[attrs.MEMORY_KINDS] = wanted
+        with self._call.span("list", recorded) as span:
+            notes = await self._store.list(kinds=wanted)
             _record_notes(span, notes)
         return notes
 
@@ -260,6 +414,7 @@ class LearnerMemory(_Notes):
         self._call.require("general", "general memory")
         call = _Call(
             backend=self._call.backend,
+            kinds=self._call.kinds,
             use_case=self._call.use_case,
             attribution=self._call.attribution,
             scope="general",
@@ -309,6 +464,8 @@ class Memory:
         without authentication.
     :param general_tokens: the general writer's client-credentials tokens.
     :param admin_tokens: the platform admin client's tokens.
+    :param kinds: the note kind registry; the one released with the library when
+        omitted. Tests pass their own, for apps the released one does not list.
     """
 
     def __init__(
@@ -318,9 +475,11 @@ class Memory:
         exchange: TokenExchange | None = None,
         general_tokens: TokenSource | None = None,
         admin_tokens: TokenSource | None = None,
+        kinds: NoteKinds | None = None,
     ) -> None:
-        """Hold the backend and the token sources."""
+        """Hold the backend, the token sources and the kind registry."""
         self.backend = backend
+        self.kinds = kinds if kinds is not None else load_note_kinds()
         self._exchange = exchange
         self._general_tokens = general_tokens
         self._admin_tokens = admin_tokens
@@ -345,6 +504,7 @@ class Memory:
             raise ValueError(msg)
         return _Call(
             backend=self.backend,
+            kinds=self.kinds,
             use_case=use_case,
             attribution=attribution,
             scope=scope,
@@ -434,29 +594,51 @@ class _SyncNotes:
         """The app this handle writes as."""
         return self._notes.app
 
-    def put(
-        self, key: str, text: str, *, metadata: Mapping[str, str] | None = None
+    def put(  # noqa: PLR0913 - the note contract's fields
+        self,
+        kind: str,
+        text: str,
+        *,
+        event_time: datetime,
+        subject: str | None = None,
+        course: str | None = None,
+        metadata: Mapping[str, str] | None = None,
     ) -> None:
-        """Store or replace this app's note ``key``; see ``LearnerMemory.put``."""
-        run_coroutine(self._notes.put(key, text, metadata=metadata))
+        """Store this app's note; see ``LearnerMemory.put``."""
+        run_coroutine(
+            self._notes.put(
+                kind,
+                text,
+                event_time=event_time,
+                subject=subject,
+                course=course,
+                metadata=metadata,
+            )
+        )
 
-    def get(self, key: str, *, app: str | None = None) -> Note:
-        """Return the note ``key`` written by ``app``; see ``LearnerMemory.get``."""
-        return run_coroutine(self._notes.get(key, app=app))
+    def get(
+        self, kind: str, *, subject: str | None = None, app: str | None = None
+    ) -> Note:
+        """Return one note; see ``LearnerMemory.get``."""
+        return run_coroutine(self._notes.get(kind, subject=subject, app=app))
 
     def search(
-        self, query: str, *, limit: int = DEFAULT_SEARCH_LIMIT
+        self,
+        query: str,
+        *,
+        kinds: Collection[str] | None = None,
+        limit: int = DEFAULT_SEARCH_LIMIT,
     ) -> builtins.list[Note]:
         """Return the notes most relevant to ``query``; see ``LearnerMemory.search``."""
-        return run_coroutine(self._notes.search(query, limit=limit))
+        return run_coroutine(self._notes.search(query, kinds=kinds, limit=limit))
 
-    def delete(self, key: str) -> None:
-        """Delete this app's note ``key``; see ``LearnerMemory.delete``."""
-        run_coroutine(self._notes.delete(key))
+    def delete(self, kind: str, *, subject: str | None = None) -> None:
+        """Delete this app's note; see ``LearnerMemory.delete``."""
+        run_coroutine(self._notes.delete(kind, subject=subject))
 
-    def list(self) -> builtins.list[Note]:
-        """Return every note, every app's; see ``LearnerMemory.list``."""
-        return run_coroutine(self._notes.list())
+    def list(self, *, kinds: Collection[str] | None = None) -> builtins.list[Note]:
+        """Return every note of ``kinds``, every app's; see ``LearnerMemory.list``."""
+        return run_coroutine(self._notes.list(kinds=kinds))
 
 
 class SyncGeneralMemory(_SyncNotes):

@@ -1,0 +1,75 @@
+# The note kinds learner and general memory hold (spec §5.5, "The note contract").
+#
+# A writer registers the kinds it writes here, with its row in the spec's use-case
+# table (§5.3), before it writes in Production. The kind fixes the source, so a
+# writer cannot label its own output "stated". The Hindsight extension in
+# ol-infrastructure (applications/hindsight/ol_memory_ext) checks every write against
+# a copy of this file, so a change here ships to both.
+#
+# Fields:
+#   meaning       what a note of this kind says, for readers and reviewers
+#   source        stated (the learner said it), observed (an app saw it happen) or
+#                 inferred (a model concluded it from other notes or evidence)
+#   apps          the apps that may write it; empty until a writer is registered
+#   scope         learner (a learner's u-<sub> bank) or general (a g-<name> bank)
+#   course        whether a note carries a course tag; required when true
+#   max_chars     the longest note text accepted
+#   model_check   whether the content gate's model check runs on it (§5.4 item 2);
+#                 the gate is not built yet, so this is recorded, not enforced
+#   subjects      the subjects a note may have, a closed set; empty means the kind
+#                 takes no subject
+#   open_subjects true when the writer's subjects are not known in advance (a topic
+#                 in a course's structure): any lowercase slug is accepted, and the
+#                 writer is responsible for keeping learner text out of it. A kind
+#                 with open subjects lists none.
+#   retention_days  how long a note is kept; unset until a retention is decided for
+#                 the kind (tk-set-a-retention-for-each-learner-memory-note-kin-721c10)
+
+[kinds.stated-preference]
+meaning = "A goal or preference the learner stated in an interaction, e.g. wants examples in Python, or is preparing for a data science job."
+source = "stated"
+apps = ["learn-ai"]
+scope = "learner"
+course = false
+max_chars = 2000
+model_check = true
+
+[kinds.bot-instruction]
+meaning = "How the learner asked a bot to behave, e.g. keep answers short. The subject names the bot when the instruction is for one bot only."
+source = "stated"
+apps = ["learn-ai"]
+scope = "learner"
+course = false
+max_chars = 2000
+model_check = true
+subjects = ["recommendation", "syllabus", "tutor", "video-gpt"]
+
+[kinds.performance-observation]
+meaning = "What an app saw in the learner's graded work, e.g. misses base cases on recursion problems in unit 3. Never the problem, the answer, a hint or a solution."
+source = "observed"
+apps = []
+scope = "learner"
+course = true
+max_chars = 500
+model_check = false
+open_subjects = true
+
+[kinds.knowledge-state]
+meaning = "What the learner is comfortable with or unsure of, concluded from many observations, e.g. comfortable with loops, unsure of recursion."
+source = "inferred"
+apps = []
+scope = "learner"
+course = true
+max_chars = 1000
+model_check = true
+open_subjects = true
+
+[kinds.episode]
+meaning = "Something the learner did with an app, e.g. worked through the recursion problem set with the tutor."
+source = "observed"
+apps = []
+scope = "learner"
+course = false
+max_chars = 500
+model_check = true
+open_subjects = true

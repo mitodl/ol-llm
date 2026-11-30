@@ -6,8 +6,10 @@ import sys
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint, EntryPoints
 from typing import Any, TypeVar
+from zoneinfo import ZoneInfo
 
 import ol_llm.memory
 import opik
@@ -39,10 +41,14 @@ from ol_llm.memory import (
 from ol_llm.memory import config as memory_config
 from ol_llm.memory.conformance import (
     CHECKS,
+    FACT,
+    PREFERENCE,
     Check,
     ConformanceLearner,
+    conformance_kinds,
 )
 from ol_llm.memory.in_memory import default_store
+from ol_llm.memory.kinds import NoteKinds, load_note_kinds
 from ol_llm.memory.tokens import ClientCredentialsTokens, KeycloakTokenExchange
 from ol_llm.tracing import TracingConfig, configure_tracing
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -53,8 +59,15 @@ from opentelemetry.trace import StatusCode
 _T = TypeVar("_T")
 
 APPS = ("learn-ai", "mit-learn")
+CONFORMANCE_KINDS = conformance_kinds(APPS, APPS[0])
 OPIK_METADATA = "opik.metadata."
 USE_CASE = "tutor-recall"
+PREF = "stated-preference"
+WHEN = datetime(2026, 11, 1, tzinfo=UTC)
+
+
+def prefer(notes: LearnerMemory, text: str, when: datetime = WHEN) -> Awaitable[None]:
+    return notes.put(PREF, text, event_time=when)
 
 
 def run(coroutine: Awaitable[_T]) -> _T:
@@ -73,7 +86,7 @@ class InMemoryHarness:
     search_wait_seconds: float = 0.0
 
     def memory(self, app: str) -> Memory:
-        return Memory(InMemoryBackend(app, store=self.store))
+        return Memory(InMemoryBackend(app, store=self.store), kinds=CONFORMANCE_KINDS)
 
     async def new_learner(self) -> ConformanceLearner:
         learner_id = str(uuid.uuid4())
@@ -119,11 +132,15 @@ def test_each_operation_has_a_span_with_attribution(
 ) -> None:
     attribution = Attribution(user_id="user-1", thread_id="thread-1", run_id="run-1")
     notes = learner(in_memory(), attribution=attribution)
-    run(notes.put("pace", "Studies on weekends.", metadata={"source": "chat"}))
-    run(notes.get("pace"))
-    run(notes.search("weekends"))
+    run(
+        notes.put(
+            PREF, "Studies on weekends.", event_time=WHEN, metadata={"via": "chat"}
+        )
+    )
+    run(notes.get(PREF))
+    run(notes.search("weekends", kinds=[PREF]))
     run(notes.list())
-    run(notes.delete("pace"))
+    run(notes.delete(PREF))
 
     recorded = spans(exported)
     assert [span["name"] for span in recorded] == [
@@ -150,10 +167,11 @@ def test_each_operation_has_a_span_with_attribution(
         assert span[OPIK_METADATA + "memory.backend"] == "in-memory"
         assert not {"app", "user_id", "memory.scope"} & span.keys()
     put, get, search, *_ = recorded
-    assert put[OPIK_METADATA + "memory.key"] == "pace"
+    assert put[OPIK_METADATA + "memory.kind"] == PREF
     assert put["memory.text"] == "Studies on weekends."
     assert search["memory.query"] == "weekends"
-    assert search[OPIK_METADATA + "memory.result_keys"] == ("learn-ai.pace",)
+    assert search[OPIK_METADATA + "memory.kinds"] == (PREF,)
+    assert search[OPIK_METADATA + "memory.result_ids"] == (f"learn-ai.{PREF}",)
     assert "Studies on weekends." in search["memory.results"]
     assert get[OPIK_METADATA + "memory.results_count"] == 1
 
@@ -164,16 +182,18 @@ def test_spans_carry_no_note_content_without_include_content(
     tracing.reset()
     configure_tracing(TracingConfig(include_content=False))
     notes = learner(in_memory())
-    run(notes.put("pace", "secret text", metadata={"source": "secret meta"}))
+    run(
+        notes.put(PREF, "secret text", event_time=WHEN, metadata={"via": "secret meta"})
+    )
     run(notes.search("secret text"))
-    run(notes.get("pace"))
+    run(notes.get(PREF))
     with pytest.raises(MemoryNotFound):
-        run(notes.get("missing"))
+        run(notes.get("bot-instruction", subject="tutor"))
 
     recorded = spans(exported)
     assert len(recorded) == 4
     assert all("secret" not in repr(span) for span in recorded), recorded
-    assert recorded[1][OPIK_METADATA + "memory.result_keys"] == ("learn-ai.pace",)
+    assert recorded[1][OPIK_METADATA + "memory.result_ids"] == (f"learn-ai.{PREF}",)
     [failed] = [
         span
         for span in exported.get_finished_spans()
@@ -195,7 +215,7 @@ def test_a_failed_operation_marks_its_span(exported: InMemorySpanExporter) -> No
         .forget("learner-1")
     )
     with pytest.raises(MemoryFenced):
-        run(notes.put("pace", "late"))
+        run(prefer(notes, "late"))
     tracing.flush()
 
     forget, put = exported.get_finished_spans()
@@ -239,25 +259,183 @@ def test_a_missing_capability_raises_unsupported() -> None:
     with pytest.raises(MemoryUnsupported):
         memory.admin(use_case=USE_CASE)
     assert search.value.operation == "search"
-    run(notes.put("pace", "Puts and gets need no capability."))
-    assert run(notes.get("pace")).text == "Puts and gets need no capability."
+    run(prefer(notes, "Puts and gets need no capability."))
+    assert run(notes.get(PREF)).text == "Puts and gets need no capability."
+
+
+NOW = datetime.now(UTC)
 
 
 @pytest.mark.parametrize(
-    "call",
+    ("call", "message"),
     [
-        lambda notes: notes.put("Has Spaces", "x"),
-        lambda notes: notes.put("learn-ai.pace", "x"),
-        lambda notes: notes.get(""),
-        lambda notes: notes.delete("a" * 64),
-        lambda notes: notes.search("x", limit=0),
+        (
+            lambda notes: notes.put("pace", "x", event_time=WHEN),
+            "not a registered note kind",
+        ),
+        (
+            lambda notes: notes.put("performance-observation", "x", event_time=WHEN),
+            "not registered to write",
+        ),
+        (
+            lambda notes: notes.put(PREF, "x", event_time=WHEN, subject="pace"),
+            "take no subject",
+        ),
+        (
+            lambda notes: notes.put(
+                "bot-instruction", "x", event_time=WHEN, subject="search-summary"
+            ),
+            "not a subject of 'bot-instruction' notes",
+        ),
+        (
+            lambda notes: notes.put(
+                "bot-instruction", "x", event_time=WHEN, subject="a.b"
+            ),
+            "not a subject",
+        ),
+        (
+            lambda notes: notes.put(
+                PREF, "x", event_time=WHEN, course="course-v1:MITx+6.00x+1T2026"
+            ),
+            "do not carry a course",
+        ),
+        (lambda notes: notes.put(PREF, "  ", event_time=WHEN), "has text"),
+        (lambda notes: notes.put(PREF, "x" * 2001, event_time=WHEN), "at most 2000"),
+        (
+            lambda notes: notes.put(PREF, "x", event_time=WHEN.replace(tzinfo=None)),
+            "timezone-aware",
+        ),
+        (
+            lambda notes: notes.put(PREF, "x", event_time=NOW + timedelta(days=1)),
+            "in the future",
+        ),
+        (lambda notes: notes.get(""), "not registered note kinds"),
+        (lambda notes: notes.get(PREF, subject="a"), "take no subject"),
+        (lambda notes: notes.delete("bot-instruction", subject="x"), "not a subject"),
+        (lambda notes: notes.delete("unknown"), "not registered note kinds"),
+        (lambda notes: notes.list(kinds=["unknown"]), "not registered note kinds"),
+        (lambda notes: notes.list(kinds=[]), "kinds is empty"),
+        (lambda notes: notes.search("x", kinds=set()), "kinds is empty"),
+        (lambda notes: notes.search("x", limit=0), "limit"),
+        (lambda notes: notes.search("x", kinds=["nope"]), "not registered"),
     ],
 )
-def test_bad_keys_and_limits_fail_before_the_backend(
-    call: Callable[[LearnerMemory], Awaitable[object]],
+def test_notes_that_break_the_contract_fail_before_the_backend(
+    call: Callable[[LearnerMemory], Awaitable[object]], message: str
 ) -> None:
-    with pytest.raises(ValueError, match=r"keys|limit"):
+    with pytest.raises(ValueError, match=message):
         run(call(learner(in_memory())))
+
+
+def test_event_times_compare_as_instants_across_a_dst_fall_back() -> None:
+    # 2026-11-01 in New York: 01:45 EDT (fold=0) is 05:45 UTC, and the repeated
+    # 01:30 EST (fold=1) is 06:30 UTC, so the second note is the later event.
+    new_york = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 45, tzinfo=new_york)
+    second = datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=new_york)
+    notes = learner(in_memory())
+    run(prefer(notes, "Before the clocks went back.", first))
+    run(prefer(notes, "After the clocks went back.", second))
+    note = run(notes.get(PREF))
+    assert note.text == "After the clocks went back."
+    # Equality across zones is always False for an ambiguous time (PEP 495), so
+    # compare against the instant.
+    assert note.event_time == second.astimezone(UTC)
+    assert note.event_time.utcoffset() == timedelta(0)
+
+
+def test_a_returned_note_cannot_change_the_stored_one() -> None:
+    notes = learner(in_memory())
+    run(notes.put(PREF, "Weekends.", event_time=WHEN, metadata={"via": "chat"}))
+    for read in (
+        run(notes.get(PREF)),
+        run(notes.list())[0],
+        run(notes.search("weekends"))[0],
+    ):
+        read.metadata["via"] = "changed"  # type: ignore[index]
+    assert run(notes.get(PREF)).metadata == {"via": "chat"}
+
+
+def test_listed_and_open_subjects() -> None:
+    notes = learner(in_memory())
+    run(notes.put("bot-instruction", "Short.", event_time=WHEN, subject="tutor"))
+    assert run(notes.get("bot-instruction", subject="tutor")).text == "Short."
+    open_kind = load_note_kinds().kinds["performance-observation"]
+    assert open_kind.check_subject("unit-3_recursion") == "unit-3_recursion"
+    with pytest.raises(ValueError, match="lowercase"):
+        open_kind.check_subject("Unit 3")
+
+
+def test_a_kind_that_takes_a_course_needs_one() -> None:
+    kinds = NoteKinds.from_mapping(
+        {
+            "observation": {
+                "meaning": "m",
+                "source": "observed",
+                "apps": ["learn-ai"],
+                "scope": "learner",
+                "course": True,
+                "max_chars": 100,
+                "model_check": False,
+            }
+        }
+    )
+    notes = learner(
+        Memory(InMemoryBackend("learn-ai", store=InMemoryStore()), kinds=kinds)
+    )
+    with pytest.raises(ValueError, match="carry a course"):
+        run(notes.put("observation", "x", event_time=WHEN))
+    with pytest.raises(ValueError, match="course keys"):
+        run(notes.put("observation", "x", event_time=WHEN, course="6.00x"))
+    run(
+        notes.put(
+            "observation", "x", event_time=WHEN, course="course-v1:MITx+6.00x+1T2026"
+        )
+    )
+    assert run(notes.get("observation")).source == "observed"
+
+
+def test_kinds_must_be_a_collection_not_a_string() -> None:
+    with pytest.raises(TypeError, match="collection"):
+        run(learner(in_memory()).list(kinds=PREF))
+
+
+def test_the_released_registry_parses() -> None:
+    kinds = load_note_kinds()
+    assert kinds.writable(PREF, app="learn-ai", scope="learner").source == "stated"
+    assert all(kind.max_chars > 0 for kind in kinds)
+    assert json.loads(kinds.to_json())["kinds"][PREF]["apps"] == ["learn-ai"]
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ({"source": "guessed"}, "source"),
+        ({"apps": ["Learn AI"]}, "app names"),
+        ({"apps": "learn-ai"}, "list of app names"),
+        ({"max_chars": 0}, "positive"),
+        ({"surprise": True}, "Extra inputs"),
+        ({"course": "yes"}, "course"),
+        ({"subjects": ["Has Spaces"]}, "subjects are lowercase"),
+        ({"subjects": ["a"], "open_subjects": True}, "lists no subjects"),
+    ],
+)
+def test_a_malformed_registry_entry_is_refused(
+    change: dict[str, Any], message: str
+) -> None:
+    entry = {
+        "meaning": "m",
+        "source": "stated",
+        "apps": ["learn-ai"],
+        "scope": "learner",
+        "course": False,
+        "max_chars": 10,
+        "model_check": False,
+    }
+    with pytest.raises(ValueError, match=message):
+        NoteKinds.from_mapping({"kind": {**entry, **change}})
+    with pytest.raises(ValueError, match="kind names"):
+        NoteKinds.from_mapping({"Bad_Kind": entry})
 
 
 def test_names_are_checked() -> None:
@@ -274,9 +452,9 @@ def test_the_learner_comes_from_the_credential() -> None:
         "learn-ai", store=store, identify=lambda token: token.split(":")[1]
     )
     memory = Memory(backend)
-    run(learner(memory, "session:learner-1").put("pace", "Weekends."))
-    assert [n.key for n in run(learner(memory, "other-session:learner-1").list())] == [
-        "pace"
+    run(prefer(learner(memory, "session:learner-1"), "Weekends."))
+    assert [n.kind for n in run(learner(memory, "other-session:learner-1").list())] == [
+        PREF
     ]
     assert run(learner(memory, "session:learner-2").list()) == []
 
@@ -291,10 +469,10 @@ def test_the_session_token_is_exchanged_before_the_backend_sees_it() -> None:
 
     store = InMemoryStore()
     memory = Memory(InMemoryBackend("learn-ai", store=store), exchange=Exchange())
-    run(learner(memory, "session-1").put("pace", "Weekends."))
+    run(prefer(learner(memory, "session-1"), "Weekends."))
     direct = Memory(InMemoryBackend("learn-ai", store=store))
-    assert [n.key for n in run(learner(direct, "learner-of-session-1").list())] == [
-        "pace"
+    assert [n.kind for n in run(learner(direct, "learner-of-session-1").list())] == [
+        PREF
     ]
     assert exchanged == ["session-1"]
 
@@ -310,9 +488,9 @@ def test_a_forget_fence_expires() -> None:
     store = InMemoryStore(fence_seconds=0)
     memory = Memory(InMemoryBackend("learn-ai", store=store))
     notes = learner(memory)
-    run(notes.put("pace", "Weekends."))
+    run(prefer(notes, "Weekends."))
     assert run(memory.admin(use_case=USE_CASE).forget("learner-1")) == 1
-    run(notes.put("pace", "After the fence."))
+    run(prefer(notes, "After the fence."))
     assert [n.text for n in run(notes.list())] == ["After the fence."]
 
 
@@ -321,17 +499,32 @@ def test_delete_is_allowed_while_fenced() -> None:
     memory = Memory(InMemoryBackend("learn-ai", store=store))
     notes = learner(memory)
     run(memory.admin(use_case=USE_CASE).forget("learner-1"))
-    run(notes.delete("pace"))
+    run(notes.delete(PREF))
 
 
 def test_general_writes_need_a_service_credential() -> None:
-    memory = in_memory()
+    memory = Memory(
+        InMemoryBackend(APPS[0], store=InMemoryStore()), kinds=CONFORMANCE_KINDS
+    )
     general = learner(memory).general("courses")
     with pytest.raises(MemoryForbidden) as refused:
-        run(general.put("x", "y"))
+        run(general.put(FACT, "y", event_time=WHEN))
     with pytest.raises(MemoryForbidden):
-        run(general.delete("x"))
+        run(general.delete(FACT))
     assert refused.value.status_code == 403
+    with pytest.raises(ValueError, match="belong in general memory"):
+        run(learner(memory).put(FACT, "y", event_time=WHEN))
+    with pytest.raises(ValueError, match="belong in learner memory"):
+        run(general.put(PREFERENCE, "y", event_time=WHEN))
+
+
+def test_the_learner_kinds_released_have_no_general_kind() -> None:
+    with pytest.raises(ValueError, match="belong in learner memory"):
+        run(
+            in_memory()
+            .general("courses", use_case=USE_CASE)
+            .put(PREF, "y", event_time=WHEN)
+        )
 
 
 @pytest.mark.parametrize(
@@ -483,7 +676,7 @@ def test_backends_register_in_code(monkeypatch: pytest.MonkeyPatch) -> None:
     store = InMemoryStore()
     register_backend("shared", lambda config: InMemoryBackend(config.app, store=store))
     memory = build_memory(MemoryConfig(backend="shared", app="learn-ai"))
-    run(learner(memory).put("pace", "Weekends."))
+    run(prefer(learner(memory), "Weekends."))
     assert store.notes("learner:learner-1")
 
 
@@ -506,7 +699,9 @@ def test_the_hindsight_backend_without_its_extra_names_the_extra(
 
 def test_sync_memory_runs_every_operation_on_the_thread_loop() -> None:
     store = InMemoryStore()
-    memory = SyncMemory(Memory(InMemoryBackend("learn-ai", store=store)))
+    memory = SyncMemory(
+        Memory(InMemoryBackend("learn-ai", store=store), kinds=CONFORMANCE_KINDS)
+    )
     loops_seen: list[asyncio.AbstractEventLoop] = []
 
     class Spy(InMemoryBackend):
@@ -516,22 +711,26 @@ def test_sync_memory_runs_every_operation_on_the_thread_loop() -> None:
 
     spied = SyncMemory(Memory(Spy("learn-ai", store=store)))
     notes = spied.learner("learner-1", use_case=USE_CASE)
-    notes.put("pace", "Weekends.", metadata={"source": "chat"})
-    assert notes.get("pace").text == "Weekends."
-    assert [n.key for n in notes.search("weekends")] == ["pace"]
-    assert [n.key for n in notes.list()] == ["pace"]
-    notes.delete("pace")
+    notes.put(PREF, "Weekends.", event_time=WHEN, metadata={"via": "chat"})
+    assert notes.get(PREF).text == "Weekends."
+    assert [n.kind for n in notes.search("weekends", kinds=[PREF])] == [PREF]
+    assert [n.kind for n in notes.list(kinds=[PREF])] == [PREF]
+    notes.delete(PREF)
     assert notes.list() == []
     assert loops_seen == [runner_loop()]
 
-    memory.general("courses", use_case=USE_CASE).put("schedule", "Spring.")
+    memory.general("courses", use_case=USE_CASE).put(FACT, "Spring.", event_time=WHEN)
     general = memory.learner("learner-1", use_case=USE_CASE).general("courses")
     assert [n.text for n in general.list()] == ["Spring."]
 
-    memory.learner("learner-2", use_case=USE_CASE).put("pace", "Evenings.")
+    spied.learner("learner-2", use_case=USE_CASE).put(
+        PREF, "Evenings.", event_time=WHEN
+    )
     assert memory.admin(use_case="account-deletion").forget("learner-2") == 1
     with pytest.raises(MemoryFenced):
-        memory.learner("learner-2", use_case=USE_CASE).put("pace", "Again.")
+        spied.learner("learner-2", use_case=USE_CASE).put(
+            PREF, "Again.", event_time=WHEN
+        )
 
 
 def test_sync_memory_refuses_a_running_loop() -> None:

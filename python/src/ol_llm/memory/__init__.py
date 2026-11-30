@@ -6,7 +6,11 @@ each request, asks it for the learner's memory with the learner's session token:
     memory = ol_llm.memory.build_memory()  # OL_LLM_MEMORY_* settings
 
     notes = await memory.learner(session_token, use_case="tutor-recall")
-    await notes.put("pace", "Has 30 minutes per weekday.")
+    await notes.put(
+        "stated-preference",
+        "Has 30 minutes per weekday.",
+        event_time=message.sent_at,  # when the learner said it
+    )
     found = await notes.search("how much time does the learner have?")
 
 Sync code wraps it in ``SyncMemory``, which runs each call on the thread's ol-llm
@@ -49,8 +53,17 @@ from ol_llm.memory.interface import (
     MemoryBackend,
     Note,
     NoteStore,
+    NoteWrite,
     ServiceCredential,
     TokenSource,
+    note_id,
+)
+from ol_llm.memory.kinds import (
+    COURSE_ID,
+    NoteKind,
+    NoteKinds,
+    Source,
+    load_note_kinds,
 )
 from ol_llm.memory.service import (
     AdminMemory,
@@ -83,6 +96,7 @@ def __getattr__(name: str) -> Any:  # noqa: ANN401
 
 __all__ = [
     "ALL_CAPABILITIES",
+    "COURSE_ID",
     "ENTRY_POINT_GROUP",
     "AdminMemory",
     "BackendFactory",
@@ -110,8 +124,12 @@ __all__ = [
     "MemoryUnavailable",
     "MemoryUnsupported",
     "Note",
+    "NoteKind",
+    "NoteKinds",
     "NoteStore",
+    "NoteWrite",
     "ServiceCredential",
+    "Source",
     "SyncAdminMemory",
     "SyncGeneralMemory",
     "SyncLearnerMemory",
@@ -121,5 +139,7 @@ __all__ = [
     "backend_factory",
     "build_memory",
     "hindsight_backend",
+    "load_note_kinds",
+    "note_id",
     "register_backend",
 ]

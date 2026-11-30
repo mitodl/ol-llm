@@ -772,12 +772,23 @@ request, with the learner's session token as the gateway forwards it (APISIX's
 memory = ol_llm.memory.build_memory()  # reads OL_LLM_MEMORY_*
 
 notes = await memory.learner(session_token, use_case="tutor-recall")
-await notes.put("pace", "Has 30 minutes per weekday.")
+await notes.put(
+    "stated-preference",
+    "Has 30 minutes per weekday.",
+    event_time=message.sent_at,  # when the learner said it, not now
+)
+await notes.put(
+    "bot-instruction",
+    "Keep answers short.",
+    event_time=message.sent_at,
+    subject="recommendation",  # for one bot only
+)
 found = await notes.search("how much time does the learner have?", limit=3)
+observed = await notes.list(kinds=["performance-observation"])
 everything = await notes.list()
-pace = await notes.get("pace")
-goal = await notes.get("goal", app="mit-learn")  # another app's note
-await notes.delete("pace")
+preference = await notes.get("stated-preference")
+other = await notes.get("stated-preference", app="mit-learn")  # another app's note
+await notes.delete("bot-instruction", subject="recommendation")
 ```
 
 The learner is whoever the session token belongs to. Nothing else names the learner, so
@@ -787,12 +798,34 @@ app's own exchange client. Exchanged tokens last 300 seconds, so call it per req
 not keep the handle.
 
 A learner has one memory, shared by every app. Every app reads every app's notes; an app
-writes and deletes only its own, because each note is stored under the writing app's name
-and its key (`<app>.<key>`). There is no update in place: `put` again with the same key
-replaces a note. Keys are lowercase letters, digits, `_` and `-`, and must never carry
-learner content, because the service redacts note text and metadata (emails, phone numbers,
-secrets) but not keys. Names and assessment content are not redacted, so keeping them out
-is the extraction gate's job.
+writes and deletes only its own, because each note is stored under the writing app's name,
+its kind and, for a kind that holds many notes, its subject (`<app>.<kind>[.<subject>]`).
+
+Every note has a kind from the registry released with the library
+(`python/src/ol_llm/memory/kinds.toml`, spec §5.5 "The note contract"). The registry says
+what each kind means, which apps may write it, its source (`stated`: the learner said it;
+`observed`: an app saw it happen; `inferred`: a model concluded it), whether it carries a
+course key, and its length limit. `put` refuses a kind the registry does not list for the
+writing app, so a new writer registers its kinds there first, and the deployed service
+checks the same file. Readers ask for kinds (`list(kinds=...)`, `search(..., kinds=...)`)
+rather than another app's key names.
+
+`event_time` is required and never defaulted: it is when what the note describes happened
+(for an inferred note, the time of its oldest evidence). A `put` replaces the note of the
+same app, kind and subject unless its event is older; an older one is dropped, so a
+delayed retry cannot overwrite newer evidence. An equal event time replaces, so an
+inferred note recomputed from the same oldest evidence still updates. Notes of different kinds are all evidence,
+with no precedence between them. Each `Note` comes back with its `kind`, `source`,
+`subject`, `course`, `event_time` and `written_at`.
+
+Subjects end up in document ids and trace attributes, which the service does not redact
+(it redacts note text and metadata: emails, phone numbers, secrets). So the registry fixes
+them per kind: a kind lists its subjects (`bot-instruction` takes one of learn-ai's bot
+names), takes none (`stated-preference`), or, where the writer's subjects are not known in
+advance (a topic in a course's structure), sets `open_subjects` and accepts any lowercase
+slug. For an open kind the library checks the shape only, and the writer is responsible
+for keeping learner text out of it. Names and assessment content are not redacted, so keeping them out is the
+extraction gate's job.
 
 General memory is read with any app's learner handle (`notes.general("courses")`) and
 written only under a client-credentials grant carrying `ol-memory-general`
@@ -817,7 +850,7 @@ loop, as `run_coroutine` does, so the memory service's connections are reused ac
 memory = ol_llm.memory.SyncMemory(ol_llm.memory.build_memory())
 
 notes = memory.learner(session_token, use_case="tutor-recall")
-notes.put("pace", "Has 30 minutes per weekday.")
+notes.put("stated-preference", "Has 30 minutes per weekday.", event_time=sent_at)
 ```
 
 Do not wrap the async client in `asyncio.run` or `async_to_sync`: each call would then build
@@ -868,6 +901,10 @@ store = ol_llm.memory.InMemoryStore()
 memory = ol_llm.memory.Memory(ol_llm.memory.InMemoryBackend("learn-ai", store=store))
 notes = await memory.learner("learner-1", use_case="tutor-recall")
 ```
+
+A test for an app or kind the released registry does not list passes its own registry,
+`Memory(backend, kinds=ol_llm.memory.NoteKinds.from_mapping({...}))` or
+`build_memory(config, kinds=...)`.
 
 A new backend implements `ol_llm.memory.MemoryBackend`, registers with
 `ol_llm.memory.register_backend` or an entry point in the `ol_llm.memory_backends` group,

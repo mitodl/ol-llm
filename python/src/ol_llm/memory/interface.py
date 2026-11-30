@@ -13,9 +13,12 @@ drops them. There is no close method on the interface.
 
 import builtins
 import re
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Literal, Protocol
+
+from ol_llm.memory.kinds import Source
 
 Capability = Literal["search", "general", "forget"]
 """What a backend may lack. A backend without one raises ``MemoryUnsupported``
@@ -27,26 +30,22 @@ DEFAULT_SEARCH_LIMIT = 3
 DEFAULT_TIMEOUT_SECONDS = 10.0
 """Bound on each request to the memory service."""
 
-_KEY = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 _GENERAL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,61}")
 
 
-def check_key(key: str) -> str:
-    """Return ``key`` if it is a valid note key.
+def note_id(app: str, kind: str, subject: str | None) -> str:
+    """Return the id a note is stored under: ``<app>.<kind>[.<subject>]``.
 
-    Lowercase letters, digits, ``_`` and ``-``, at most 63 characters. Keys name
-    notes in the service's document ids, which it does not redact, so a key must
-    never carry learner content.
+    A put with the same app, kind and subject replaces the note, unless its event
+    is older. None of the parts holds a ``.``, so the id splits back unambiguously.
 
-    :param key: the key.
-    :returns: the key.
+    :param app: the writing app.
+    :param kind: the note's kind.
+    :param subject: the note's subject, for a kind that holds many notes.
+    :returns: the id.
     :rtype: str
-    :raises ValueError: if it is not valid.
     """
-    if not _KEY.fullmatch(key):
-        msg = f"note keys are lowercase letters, digits, _ and -, not {key!r}"
-        raise ValueError(msg)
-    return key
+    return f"{app}.{kind}" if subject is None else f"{app}.{kind}.{subject}"
 
 
 def check_general_name(name: str) -> str:
@@ -65,10 +64,44 @@ def check_general_name(name: str) -> str:
 
 
 @dataclass(frozen=True, kw_only=True)
+class NoteWrite:
+    """A note to store, checked against the kind registry (spec §5.5).
+
+    ``ol_llm.memory.Memory`` builds it; a backend stores it as given.
+
+    :param kind: the note's kind, from the registry.
+    :param source: the source the kind fixes.
+    :param subject: what the note is about, for a kind that holds many notes.
+    :param course: the course key, for a kind that takes one.
+    :param event_time: when what the note describes happened; for an inferred
+        note, the time of its oldest evidence. Timezone-aware.
+    :param text: the note.
+    :param metadata: stored with the note.
+    """
+
+    kind: str
+    source: Source
+    subject: str | None
+    course: str | None
+    event_time: datetime
+    text: str
+    metadata: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True, kw_only=True)
 class Note:
     """One stored note.
 
-    :param key: the key the writing app stored it under.
+    A reader reconciles notes by kind, source and time: a note of the same app,
+    kind and subject replaces one with an older or equal event, and notes of
+    different kinds are all evidence, with no precedence between them.
+
+    :param kind: the note's kind, from the registry.
+    :param source: ``stated``, ``observed`` or ``inferred``, fixed by the kind.
+    :param subject: what the note is about, for a kind that holds many notes.
+    :param course: the course key, for a kind that takes one.
+    :param event_time: when what the note describes happened.
+    :param written_at: when the note was last stored.
     :param text: the note, as stored. The deployed service redacts emails, phone
         numbers and secrets before storing it.
     :param app: the app that wrote it.
@@ -76,11 +109,21 @@ class Note:
     :param score: the relevance score, on search results only.
     """
 
-    key: str
+    kind: str
+    source: Source
+    subject: str | None
+    course: str | None
+    event_time: datetime
+    written_at: datetime
     text: str
     app: str
     metadata: Mapping[str, str] = field(default_factory=dict)
     score: float | None = None
+
+    @property
+    def id(self) -> str:
+        """The id the note is stored under; see ``note_id``."""
+        return note_id(self.app, self.kind, self.subject)
 
 
 class TokenSource(Protocol):
@@ -125,41 +168,51 @@ class NoteStore(Protocol):
     """One bank's notes, as one app sees them through one credential.
 
     Every app reads every app's notes; an app writes and deletes only its own.
-    There is no update in place: ``put`` again with the same key replaces a note.
+    There is no update in place: ``put`` again with the same kind and subject
+    replaces a note, unless the new note's event is older.
     """
 
-    async def put(
-        self, key: str, text: str, *, metadata: Mapping[str, str] | None = None
-    ) -> None:
-        """Store or replace this app's note ``key``.
+    async def put(self, note: NoteWrite) -> None:
+        """Store this app's note, replacing one of the same kind and subject.
+
+        A note whose event is older than the stored one's is dropped, so a
+        delayed retry cannot overwrite newer evidence.
 
         :raises MemoryFenced: while the learner's memory is being forgotten.
         :raises MemoryForbidden: if the credential may not write here.
         """
         ...
 
-    async def get(self, key: str, *, app: str | None = None) -> Note:
-        """Return the note ``key`` written by ``app``, this app when omitted.
+    async def get(
+        self, kind: str, *, subject: str | None = None, app: str | None = None
+    ) -> Note:
+        """Return the note of ``kind`` and ``subject`` written by ``app``.
 
         :raises MemoryNotFound: if there is no such note.
         """
         ...
 
     async def search(
-        self, query: str, *, limit: int = DEFAULT_SEARCH_LIMIT
+        self,
+        query: str,
+        *,
+        kinds: Collection[str] | None = None,
+        limit: int = DEFAULT_SEARCH_LIMIT,
     ) -> builtins.list[Note]:
-        """Return up to ``limit`` notes most relevant to ``query``, best first."""
+        """Return up to ``limit`` notes of ``kinds`` most relevant to ``query``."""
         ...
 
-    async def delete(self, key: str) -> None:
-        """Delete this app's note ``key``. Deleting a missing note is not an error.
+    async def delete(self, kind: str, *, subject: str | None = None) -> None:
+        """Delete this app's note. Deleting a missing note is not an error.
 
         Allowed while the learner's memory is being forgotten.
         """
         ...
 
-    async def list(self) -> builtins.list[Note]:
-        """Return every note in the bank, every app's."""
+    async def list(
+        self, *, kinds: Collection[str] | None = None
+    ) -> builtins.list[Note]:
+        """Return every note of ``kinds`` in the bank, every app's; all with none."""
         ...
 
 

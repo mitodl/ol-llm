@@ -35,6 +35,7 @@ import os
 import sys
 import threading
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -396,10 +397,21 @@ def _spans(request: Request) -> list[dict[str, str]]:
 def memory_without_its_extra() -> list[str]:
     """ol_llm.memory works with the in-memory backend and no memory extra."""
     config = memory.MemoryConfig(backend="in-memory", app=APP)
-    notes = memory.SyncMemory(memory.build_memory(config)).learner(
+    released = memory.load_note_kinds().get("stated-preference")
+    if released is None:
+        return ["the released note kind registry has no stated-preference kind"]
+    kinds = memory.NoteKinds.from_mapping(
+        {
+            "stated-preference": {
+                **released.model_dump(exclude={"name"}),
+                "apps": [APP],
+            }
+        }
+    )
+    notes = memory.SyncMemory(memory.build_memory(config, kinds=kinds)).learner(
         "learner-1", use_case="smoke"
     )
-    notes.put("pace", "Weekends.")
+    notes.put("stated-preference", "Weekends.", event_time=datetime.now(UTC))
     failures = []
     if [note.text for note in notes.list()] != ["Weekends."]:
         failures.append("the in-memory backend lost a note")
