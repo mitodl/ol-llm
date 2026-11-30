@@ -16,3 +16,5 @@
 ### Changed
 
 - `ol_llm.langchain.classify_chat_failure` is now `ol_llm.retries.classify_http_failure`.
+- The `pydantic-ai` extra and every provider extra require `pydantic-ai-slim>=2.68` (was
+  2.66). PydanticAI 2.66 and 2.67 do not know the `google-decisions:` provider.
