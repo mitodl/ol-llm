@@ -1004,14 +1004,14 @@ ol-llm = "0d"
 ## Overriding opik's version caps
 
 opik 2.2.139 and later cap each direct dependency at a recent release (`name<=X` in the
-package metadata, e.g. `openai<=3.46.0` and `sentry_sdk<=2.74.0` in 2.2.144), and opik
+package metadata, e.g. `openai<=3.57.0` and `sentry_sdk<=2.75.0` in 2.3.0), and opik
 releases move the caps over time. ol-llm pins opik exactly, so an application inherits the
 caps of the pinned release until ol-llm bumps opik, which it does once a month. An application that
-requires a newer version than a cap fails to resolve (`openai==3.51.0` next to opik 2.2.144 is
+requires a newer version than a cap fails to resolve (`openai==3.60.0` next to opik 2.3.0 is
 unsatisfiable), and one that does not gets the capped version without a warning (sentry-sdk
-2.74.0 under opik 2.2.144, with 2.75.0 out).
+2.75.0 under opik 2.3.0, with 2.77.0 out).
 
-The block below is for opik 2.2.144, the release ol-llm pins now. Copy it into
+The block below is for opik 2.3.0, the release ol-llm pins now. Copy it into
 `[tool.uv] override-dependencies`. It has one entry for every capped package.
 
 ```toml

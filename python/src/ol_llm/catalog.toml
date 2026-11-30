@@ -304,5 +304,5 @@ kind = "chat"
 floating = true
 opik_provider = "mistral"
 opik_model = "mistral-large-latest"
-input_usd_per_mtok = "0.50"
-output_usd_per_mtok = "1.50"
+input_usd_per_mtok = "0.70"
+output_usd_per_mtok = "2.10"
