@@ -65,7 +65,7 @@ REPLY_INTENT = ol_llm.UseCase(
     app="learn-ai",
     name="support-reply-intent",
     profile="request",
-    model="azure-decision:Microsoft-Decision-1.1",
+    model="azure-decision:Decision-1.1",
 )
 
 result = await ol_llm.complete(REPLY_INTENT, "yeah go for it", output_type=ReplyIntent)

@@ -227,13 +227,16 @@ opik_model = "text-embedding-3-small"
 input_usd_per_mtok = "0.02"
 output_usd_per_mtok = "0"
 
-# Deployed to learn-ai's Azure Foundry (AIServices) account, pinned to version 1, and
-# called through the account's System One endpoint (azure-decision:, not azure:,
-# which is Azure OpenAI). Azure bills one meter, "Decision 1.1 Gl 1M Tokens", at
-# $0.042 for GlobalStandard (Azure retail prices API, read 2026-11-25); output tokens
-# are not billed. Opik has no price for it.
+# Microsoft-Decision-1.1, deployed to learn-ai's Azure Foundry (AIServices) account,
+# pinned to version 1, and called through the account's System One endpoint
+# (azure-decision:, not azure:, which is Azure OpenAI). The id names the deployment,
+# Decision-1.1: Azure refuses "Microsoft" in a deployment name, so
+# ol-infrastructure's azure/openai stack drops it (mitodl/ol-infrastructure#7259).
+# Azure bills one meter, "Decision 1.1 Gl 1M Tokens", at $0.042 for GlobalStandard
+# (Azure retail prices API, read 2026-11-25); output tokens are not billed. Opik has no
+# price for it.
 [[model]]
-id = "azure-decision:Microsoft-Decision-1.1"
+id = "azure-decision:Decision-1.1"
 kind = "decision"
 input_usd_per_mtok = "0.042"
 output_usd_per_mtok = "0"

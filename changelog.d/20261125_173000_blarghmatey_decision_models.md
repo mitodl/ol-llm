@@ -11,7 +11,7 @@
   on an outage or when a model hands the step off.
 - `LLMResult.provider_details` holds the final response's provider details: a decision
   model's confidence and probabilities per output field.
-- The model catalog has a `decision` kind and lists `azure-decision:Microsoft-Decision-1.1`.
+- The model catalog has a `decision` kind and lists `azure-decision:Decision-1.1`.
 
 ### Changed
 

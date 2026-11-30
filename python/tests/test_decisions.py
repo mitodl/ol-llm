@@ -130,7 +130,7 @@ def test_an_azure_decision_model_gets_a_new_entra_token_for_each_attempt(
     server.statuses = [503]
 
     result = complete_sync(
-        use_case("azure-decision:Microsoft-Decision-1.1"), "x", output_type=Reading
+        use_case("azure-decision:Decision-1.1"), "x", output_type=Reading
     )
 
     assert result.output.reply == "finished"
@@ -141,7 +141,7 @@ def test_an_azure_decision_model_gets_a_new_entra_token_for_each_attempt(
         "Bearer first",
         "Bearer second",
     ]
-    assert server.requests[0]["body"]["model"] == "Microsoft-Decision-1.1"
+    assert server.requests[0]["body"]["model"] == "Decision-1.1"
     assert len(sleeps) == 1
 
 
@@ -169,7 +169,7 @@ def test_a_stalled_entra_token_fetch_fails_at_the_policy_timeout(
         with pytest.raises(LLMUnavailable):
             complete_sync(
                 use_case(
-                    "azure-decision:Microsoft-Decision-1.1",
+                    "azure-decision:Decision-1.1",
                     timeout_seconds=0.2,
                     max_retries=1,
                     policy_reason="a short timeout to keep the test fast",
@@ -298,12 +298,12 @@ def test_a_rejected_decision_request_is_not_retried(server: Server) -> None:
     [
         ("system-one:laya", Settings(environment="ci"), "systemone_base_url"),
         (
-            "azure-decision:Microsoft-Decision-1.1",
+            "azure-decision:Decision-1.1",
             Settings(environment="ci"),
             "azure_decision_endpoint",
         ),
         (
-            "azure-decision:Microsoft-Decision-1.1",
+            "azure-decision:Decision-1.1",
             Settings(environment="ci", azure_decision_endpoint="https://x"),
             "azure_ad_token_provider",
         ),
@@ -448,9 +448,9 @@ def test_a_decision_chain_that_gives_up_raises_the_last_hand_off(
 
 
 def test_the_catalog_reads_a_decision_provider_as_a_decision_model() -> None:
-    assert model_kind("azure-decision:Microsoft-Decision-1.1") == "decision"
+    assert model_kind("azure-decision:Decision-1.1") == "decision"
     assert model_kind("openai:gpt-4o-mini") == "chat"
-    entry = load_catalog().get("azure-decision:Microsoft-Decision-1.1")
+    entry = load_catalog().get("azure-decision:Decision-1.1")
     assert entry is not None
     assert entry.kind == "decision"
 
