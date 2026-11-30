@@ -68,8 +68,10 @@ openai = ["pydantic-ai-slim[openai]>=2.66,<3"]
 # PydanticAI's first-party capabilities: in-session memory, compaction, and
 # conversation search. Each harness release pins pydantic-ai-slim exactly, so
 # this extra also fixes the PydanticAI version. 0.x: pinned to a minor series.
-# Releases before 0.66 have the secret-redaction ReDoS (GHSA-mfx5-pc32-32m8), and
-# slim 2.66 fixes eight advisories that affect 2.65 and earlier
+# Releases before 0.70 have quadratic backtracking in the default `jwt`
+# secret-redaction pattern (GHSA-5m5q-5qj4-gx9h) and in ToolOutputLimits'
+# strip_ansi (GHSA-m4cr-m4qc-9hh3), and before 0.66 the `private_key` one
+# (GHSA-mfx5-pc32-32m8). Slim 2.66 fixes eight advisories that affect 2.65 and earlier
 # (GHSA-m5vj-8mcw-82qx and others), hence the 2.66 floor on every extra above.
 harness = ["pydantic-ai-harness>=0.71,<0.72"]
 # The Hindsight backend of ol_llm.memory. The client is generated from the
