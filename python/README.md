@@ -1001,6 +1001,27 @@ package so releases are usable the day they ship:
 ol-llm = "0d"
 ```
 
+## Installing in edxapp
+
+edxapp installs with pip under edx-platform's own pins, so neither the slimming list nor the
+overrides above apply there. edx-platform master pins `importlib-metadata==10.1.0`, and every
+litellm from 1.95.0 on requires `importlib-metadata<9`, so pip resolves litellm 1.80.17, which
+has known advisories (e.g. GHSA-g5ff-637f-6q2m, fixed in 1.95.0). Checked 2026-11-12 against
+edx-platform master `requirements/edx/base.txt` on Python 3.12.
+
+We accept that exposure (decided 2026-11-30). ol-llm never imports litellm; opik imports it only
+in its litellm and crewai integrations and inside its evaluation metrics. With ol-llm installed
+under edx-platform's pins, importing opik and every `ol_llm` module leaves litellm out of
+`sys.modules`. The advisories against 1.80.17 are in the LiteLLM proxy server (auth bypass,
+template injection in `/prompts/test`, MCP and SSO endpoints), which an installed but unused
+package does not run. A scanner finding on litellm in edxapp can be dismissed as "vulnerable
+code not in execute path" on that basis. It stays true only while edxapp runs no evaluation
+(`ol_llm.evaluation`, `opik.evaluate`), and uninstalling litellm after the install is safe for
+the same reason.
+
+Revisit when comet-ml/opik#9491 moves opik's hard requirements into an extra, or when
+edx-platform moves off importlib-metadata 10.
+
 ## Overriding opik's version caps
 
 opik 2.2.139 and later cap each direct dependency at a recent release (`name<=X` in the
