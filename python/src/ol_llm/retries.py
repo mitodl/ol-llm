@@ -140,11 +140,11 @@ def classify_http_failure(
 ) -> LLMError | None:
     """Map a failed HTTP model request to the library error for its class.
 
-    For clients ol-llm does not reach through PydanticAI: a LangChain chat model,
-    and the decision entry points' own ``httpx2`` client. The status comes from
-    the HTTP response in the exception's chain (``original_exception``,
-    ``__cause__``, ``__context__``) when there is one, else from an httpx timeout
-    or disconnect there, else from the exception's ``status_code``. A bare 500 is
+    For a LangChain chat model, which ol-llm does not reach through PydanticAI.
+    The status comes from the HTTP response in the exception's chain
+    (``original_exception``, ``__cause__``, ``__context__``) when there is one,
+    else from an httpx timeout or disconnect there, else from the exception's
+    ``status_code``. A bare 500 is
     a rejection: litellm gives 500 to whatever it cannot map, e.g. an error object
     inside a 200 stream or a failing credential hook, and nothing in it says the
     provider is down.
