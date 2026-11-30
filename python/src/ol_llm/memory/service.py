@@ -82,6 +82,10 @@ class _Call:
         if isinstance(kinds, str):
             msg = f"kinds is a collection of kind names, not the string {kinds!r}"
             raise TypeError(msg)
+        if not kinds:
+            # Hindsight drops an empty tag filter and returns every kind.
+            msg = "kinds is empty; pass None to read every kind"
+            raise ValueError(msg)
         unknown = sorted(set(kinds) - set(self.kinds.kinds))
         if unknown:
             msg = f"not registered note kinds: {', '.join(unknown)}"

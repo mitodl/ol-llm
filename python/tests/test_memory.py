@@ -304,6 +304,8 @@ NOW = datetime.now(UTC)
         (lambda notes: notes.get(PREF, subject="a" * 64), "subjects"),
         (lambda notes: notes.delete("unknown"), "not registered note kinds"),
         (lambda notes: notes.list(kinds=["unknown"]), "not registered note kinds"),
+        (lambda notes: notes.list(kinds=[]), "kinds is empty"),
+        (lambda notes: notes.search("x", kinds=set()), "kinds is empty"),
         (lambda notes: notes.search("x", limit=0), "limit"),
         (lambda notes: notes.search("x", kinds=["nope"]), "not registered"),
     ],

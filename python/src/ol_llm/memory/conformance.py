@@ -216,6 +216,11 @@ async def check_later_event_replaces_older_is_dropped(
     await _prefer(notes, "A delayed retry from before.", EARLIER)
     note = await notes.get(PREFERENCE)
     _expect(note.text == "Studies before work.", "an older event replaced the note")
+    await _prefer(notes, "Same event, sent again.", LATER)
+    note = await notes.get(PREFERENCE)
+    _expect(
+        note.text == "Studies before work.", "an equal event time replaced the note"
+    )
     listed = [n for n in await notes.list() if n.kind == PREFERENCE]
     _expect(len(listed) == 1, f"list holds {len(listed)} notes for one kind")
 
