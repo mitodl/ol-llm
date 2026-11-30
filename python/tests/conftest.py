@@ -9,6 +9,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -607,15 +608,24 @@ class KeepAliveProvider(BaseHTTPRequestHandler):
         pass
 
 
+@contextmanager
+def serving(handler: type[BaseHTTPRequestHandler]) -> Generator[str]:
+    """Serve ``handler`` on a local port and yield the server's URL."""
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 @pytest.fixture
 def keepalive_url(provider_env: None) -> Generator[str]:  # noqa: ARG001
     """Serve ``KeepAliveProvider`` and return its base URL."""
-    server = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveProvider)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
+    with serving(KeepAliveProvider) as url:
+        yield url
 
 
 @pytest.fixture(
@@ -747,22 +757,18 @@ def recording_opik(
     """
     received: list[tuple[str, bytes]] = []
     handler = type("Handler", (RecordingOpik,), {"received": received})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(opik_destination, "_exporter", _REAL_EXPORTER)
-    # Set and restored here rather than by monkeypatch, which restores after the
-    # autouse ``exported`` fixture's flush has built the SDK's next client.
-    previous = os.environ["OPIK_URL_OVERRIDE"]
-    os.environ["OPIK_URL_OVERRIDE"] = f"http://127.0.0.1:{server.server_address[1]}/api"
-    # The SDK's client reads its URL when it is built.
-    reset_global_client()
-    yield received
-    os.environ["OPIK_URL_OVERRIDE"] = previous
-    tracing.reset()
-    reset_global_client()
-    server.shutdown()
-    server.server_close()
+    with serving(handler) as url:
+        monkeypatch.setattr(opik_destination, "_exporter", _REAL_EXPORTER)
+        # Set and restored here rather than by monkeypatch, which restores after
+        # the autouse ``exported`` fixture's flush has built the SDK's next client.
+        previous = os.environ["OPIK_URL_OVERRIDE"]
+        os.environ["OPIK_URL_OVERRIDE"] = f"{url}/api"
+        # The SDK's client reads its URL when it is built.
+        reset_global_client()
+        yield received
+        os.environ["OPIK_URL_OVERRIDE"] = previous
+        tracing.reset()
+        reset_global_client()
 
 
 @pytest.fixture

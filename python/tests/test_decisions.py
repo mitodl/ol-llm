@@ -4,15 +4,14 @@ built by ``build_model`` under the use case's policy."""
 import json
 import threading
 import time
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any, Literal
 
 import pytest
-from conftest import record_sleeps
-from ol_llm import LLMRejected, LLMUnavailable, UseCase, complete_sync, models
+from conftest import serving
+from ol_llm import LLMRejected, LLMUnavailable, UseCase, complete_sync
 from ol_llm.catalog import load_catalog, model_kind
 from ol_llm.models import build_model, classify_failure, override_models
 from ol_llm.settings import Settings, configure
@@ -84,24 +83,6 @@ def server() -> Iterator[Server]:
         yield state
 
 
-@contextmanager
-def serving(handler: type[BaseHTTPRequestHandler]) -> Generator[str]:
-    """Serve ``handler`` on a local port and yield the server's URL."""
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    httpd.daemon_threads = True
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    try:
-        yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    finally:
-        httpd.shutdown()
-        httpd.server_close()
-
-
-@pytest.fixture
-def decision_sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    return record_sleeps(monkeypatch, models)
-
-
 def use_case(model: str, **kwargs: Any) -> UseCase:  # noqa: ANN401
     return UseCase(
         app="learn-ai", name="support-reply", profile="request", model=model, **kwargs
@@ -134,7 +115,7 @@ def test_a_system_one_model_answers_the_output_type(server: Server) -> None:
 
 
 def test_an_azure_decision_model_gets_a_new_entra_token_for_each_attempt(
-    server: Server, decision_sleeps: list[float]
+    server: Server, sleeps: list[float]
 ) -> None:
     tokens = iter(["first", "second"])
     configure(
@@ -159,11 +140,11 @@ def test_an_azure_decision_model_gets_a_new_entra_token_for_each_attempt(
         "Bearer second",
     ]
     assert server.requests[0]["body"]["model"] == "Microsoft-Decision-1.1"
-    assert len(decision_sleeps) == 1
+    assert len(sleeps) == 1
 
 
 def test_a_stalled_entra_token_fetch_fails_at_the_policy_timeout(
-    server: Server, decision_sleeps: list[float]
+    server: Server, sleeps: list[float]
 ) -> None:
     released = threading.Event()
 
@@ -198,11 +179,11 @@ def test_a_stalled_entra_token_fetch_fails_at_the_policy_timeout(
     # Two attempts at 0.2s each, not the provider's own 5s.
     assert time.monotonic() - started < 2
     assert server.requests == []
-    assert len(decision_sleeps) == 1
+    assert len(sleeps) == 1
 
 
 def test_a_server_that_keeps_sending_bytes_is_cut_off_at_the_policy_timeout(
-    decision_sleeps: list[float],
+    sleeps: list[float],
 ) -> None:
     done = threading.Event()
 
@@ -245,7 +226,7 @@ def test_a_server_that_keeps_sending_bytes_is_cut_off_at_the_policy_timeout(
 
     # Two attempts at 0.3s each; each read alone never times out.
     assert time.monotonic() - started < 2
-    assert len(decision_sleeps) == 1
+    assert len(sleeps) == 1
 
 
 def test_a_rejected_decision_request_is_not_retried(server: Server) -> None:
