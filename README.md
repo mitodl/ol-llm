@@ -83,13 +83,16 @@ The model id's provider picks the server:
 | `google-decisions:<model>` | Gemini's Decisions API, e.g. `gemini-decision-1` | The `google` extra and `GOOGLE_API_KEY` |
 
 Calls run under the use case's policy like a chat model's: its timeout, retries and error
-classes, its trace, and its catalog checks. A decision use case can name a chat model in
-`fallback_models`, which takes over on an outage. Its answer carries no decision
-probabilities, so check for `"fallback_model"` in `result.degraded_reasons` before reading
-`provider_details`. A decision model that hands a step off
-(PydanticAI's `UnsureRoute` or `UnfillableRoute`) is not retried and reaches the caller as
-itself. Thresholds are per model, since each calibrates its probabilities differently, and
-an app should keep a deterministic path for when the call fails or is not sure.
+classes, its trace, and its catalog checks. The policy timeout bounds each attempt as a
+whole, an Azure token fetch included. A decision use case's `fallback_models` must be
+decision models too: a chat model answers in text, not probabilities, so building a use
+case that mixes the two raises `ValueError`. The next decision model takes over on an
+outage, and also when the one before it hands the step off (PydanticAI's `UnsureRoute` or
+`UnfillableRoute`), which is not retried. When every model in the chain fails, the caller
+gets the last hand-off if any model gave one, else the primary's error. Thresholds are per
+model, since each calibrates its probabilities differently, so read `result.model` (and
+`"fallback_model"` in `result.degraded_reasons`) before comparing `provider_details` to
+one, and keep a deterministic path for when the call fails or is not sure.
 
 ## Development
 

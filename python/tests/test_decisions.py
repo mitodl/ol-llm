@@ -14,13 +14,17 @@ import pytest
 from conftest import record_sleeps
 from ol_llm import LLMRejected, LLMUnavailable, UseCase, complete_sync, models
 from ol_llm.catalog import load_catalog, model_kind
-from ol_llm.models import build_model, classify_failure
+from ol_llm.models import build_model, classify_failure, override_models
 from ol_llm.settings import Settings, configure
 from pydantic import BaseModel, Field
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models.decision import UnsureRoute
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.google_decisions import GoogleDecisionsModel
 from pydantic_ai.models.openai_decisions import OpenAIDecisionsModel
 from pydantic_ai.models.system_one import SystemOneModel
+from pydantic_ai.providers.system_one import SystemOneProvider
 
 
 class Reading(BaseModel):
@@ -316,19 +320,97 @@ def test_each_decision_provider_builds_its_model(
         assert built.wrapped.base_url == base_url  # type: ignore[attr-defined]
 
 
-def test_a_decision_model_can_fall_back_to_a_chat_model(
-    provider_env: None,  # noqa: ARG001
-) -> None:
-    configure(Settings(environment="ci", systemone_base_url="http://localhost:1"))
+PRIMARY = "system-one:laya"
+FALLBACK = "typesafe:jev-latest"
 
-    built = build_model(
-        use_case("system-one:laya", fallback_models=("openai:gpt-4o-mini",))
+
+def decision_chain(**kwargs: Any) -> UseCase:  # noqa: ANN401
+    return use_case(
+        PRIMARY,
+        fallback_models=(FALLBACK,),
+        max_retries=0,
+        policy_reason="fail over on the first outage",
+        **kwargs,
     )
 
-    assert [m.catalog_id for m in built.models] == [  # type: ignore[attr-defined]
-        "system-one:laya",
-        "openai:gpt-4o-mini",
-    ]
+
+def raising(exc: Exception) -> FunctionModel:
+    def fail(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        raise exc
+
+    return FunctionModel(fail)
+
+
+def unsure(model: str) -> UnsureRoute:
+    return UnsureRoute(model, "finished", {"finished": 0.4, "follow_up": 0.6}, 0.8)
+
+
+def test_a_decision_model_falls_back_to_a_decision_model(
+    provider_env: None,  # noqa: ARG001
+) -> None:
+    configure(
+        Settings(
+            environment="ci",
+            systemone_base_url="http://localhost:1",
+            typesafe_api_key="ts",
+        )
+    )
+
+    built = build_model(decision_chain())
+
+    assert [m.catalog_id for m in built.models] == [PRIMARY, FALLBACK]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("primary", "fallback"),
+    [(PRIMARY, "openai:gpt-4o-mini"), ("openai:gpt-4o-mini", PRIMARY)],
+)
+def test_a_chain_does_not_mix_chat_and_decision_models(
+    primary: str, fallback: str
+) -> None:
+    with pytest.raises(ValueError, match="fallbacks of another kind"):
+        build_model(use_case(primary, fallback_models=(fallback,)))
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [raising(ModelHTTPError(503, "laya")), raising(unsure("laya"))],
+    ids=["outage", "hand-off"],
+)
+def test_the_next_decision_model_answers_an_outage_or_a_hand_off(
+    server: Server, fails: FunctionModel
+) -> None:
+    configure(Settings(environment="ci"))
+    fallback = SystemOneModel("jev", provider=SystemOneProvider(base_url=server.url))
+
+    with override_models({PRIMARY: fails, FALLBACK: fallback}):
+        result = complete_sync(decision_chain(), "x", output_type=Reading)
+
+    assert result.output == Reading(reply="finished")
+    assert result.model == FALLBACK
+    assert "fallback_model" in result.degraded_reasons
+    assert result.provider_details is not None
+    assert result.provider_details["probabilities"]["reply"]["finished"] == 0.93
+
+
+@pytest.mark.parametrize(
+    "fails",
+    [raising(ModelHTTPError(503, "laya")), raising(unsure("laya"))],
+    ids=["outage", "hand-off"],
+)
+def test_a_decision_chain_that_gives_up_raises_the_last_hand_off(
+    fails: FunctionModel,
+) -> None:
+    configure(Settings(environment="ci"))
+    last = unsure("jev")
+
+    with (
+        override_models({PRIMARY: fails, FALLBACK: raising(last)}),
+        pytest.raises(UnsureRoute) as raised,
+    ):
+        complete_sync(decision_chain(), "x", output_type=Reading)
+
+    assert raised.value is last
 
 
 def test_the_catalog_reads_a_decision_provider_as_a_decision_model() -> None:

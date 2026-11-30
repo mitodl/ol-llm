@@ -7,7 +7,8 @@
   `Settings.azure_ad_token_provider`), `system-one:` (any System One server,
   `OL_LLM_SYSTEMONE_BASE_URL` and `OL_LLM_SYSTEMONE_API_KEY`), `typesafe:`
   (`TYPESAFE_API_KEY`), `openai-decisions:` and `google-decisions:`. They run under the use
-  case's policy, error classes and tracing, and can fall back to a chat model on an outage.
+  case's policy, error classes and tracing, and fall back only to other decision models,
+  on an outage or when a model hands the step off.
 - `LLMResult.provider_details` holds the final response's provider details: a decision
   model's confidence and probabilities per output field.
 - The model catalog has a `decision` kind and lists `azure-decision:Microsoft-Decision-1.1`.

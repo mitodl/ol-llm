@@ -276,19 +276,29 @@ def catalog_entries(
 
     :param use_case: the call site.
     :param kind: the kind of model the caller builds, or ``None`` for an agent's
-        models, each a chat or decision model by its provider (``model_kind``), so
-        a decision model can fall back to a chat model.
+        models, a chat or decision model by the primary's provider
+        (``model_kind``). Every fallback is the primary's kind: a chat model
+        answers in text and a decision model in probabilities, so neither stands
+        in for the other.
     :returns: the entries, in the order of ``use_case.model_ids``, with ``None``
         for an id the catalog does not list.
     :rtype: list[CatalogEntry | None]
     :raises ValueError: on a model id not in ``provider:model`` form, that is
-        retired, or that the catalog lists as another kind, or fallbacks behind a
-        route that falls back on its own.
+        retired, or that the catalog lists as another kind, fallbacks of another
+        kind than the primary, or fallbacks behind a route that falls back on its
+        own.
     """
+    if kind is None:
+        kind = model_kind(use_case.model)
+        if other := [m for m in use_case.fallback_models if model_kind(m) != kind]:
+            msg = (
+                f"Use case {use_case.name!r} names {kind} model {use_case.model!r} "
+                f"with fallbacks of another kind: {', '.join(other)}"
+            )
+            raise ValueError(msg)
     catalog = load_catalog()
     entries = [
-        catalog.buildable(model_id, kind=kind or model_kind(model_id))
-        for model_id in use_case.model_ids
+        catalog.buildable(model_id, kind=kind) for model_id in use_case.model_ids
     ]
     primary = entries[0]
     if use_case.fallback_models and primary is not None and primary.route_falls_back:

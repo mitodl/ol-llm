@@ -86,6 +86,7 @@ from ol_llm.catalog import (
     UseCaseCache,
     catalog_entries,
     is_cataloged,
+    model_kind,
     status_tags,
 )
 from ol_llm.errors import (
@@ -136,6 +137,18 @@ BEDROCK_MODEL_ERROR_CODE = "ModelErrorException"
 """The ``Error.Code`` botocore gives Bedrock's HTTP 424 outside a stream."""
 
 FALLBACK_ON = (LLMRateLimited, LLMUnavailable)
+
+
+def _fallback_on(model_id: str) -> tuple[type[Exception], ...]:
+    """Return what a chain with this primary falls back on.
+
+    A chain of decision models (the catalog refuses a chat fallback for one) also
+    falls back on a hand-off: the next decision model may be sure where this one
+    was not.
+    """
+    if model_kind(model_id) == "decision":
+        return (*FALLBACK_ON, DecisionHandOff)
+    return FALLBACK_ON
 
 
 _OPENAI_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
@@ -253,7 +266,8 @@ def classify_failure(  # noqa: PLR0911
     transport error, and every botocore transport error maps to a class, so
     nothing a provider raises is unclassified. The one exception is a decision
     model handing a step off (``DecisionHandOff``): that is an answer, not a
-    failure, so it returns ``None`` and reaches the caller as itself. An exception
+    failure, so it returns ``None``: it is not retried, and goes to the next
+    decision model in a chain or else reaches the caller as itself. An exception
     group, which Bedrock's Titan embedding model raises for its concurrent per-text
     requests, maps to its first error that is not retryable, else its first error.
 
@@ -268,7 +282,8 @@ def classify_failure(  # noqa: PLR0911
         return _classify_group(exc, use_case=use_case, model=model)
     message = str(exc)
     # A decision model handing a step off (UnsureRoute, UnfillableRoute) is an
-    # answer, not an outage, so it is not retried; it reaches the caller as itself.
+    # answer, not an outage, so it is not retried (_fallback_on lets a chain of
+    # decision models hand it on).
     if isinstance(exc, DecisionHandOff):
         return None
     if isinstance(exc, ModelHTTPError):
@@ -756,9 +771,10 @@ class PolicyFallbackModel(FallbackModel):
     """A fallback chain of ``PolicyModel``s that raises the primary's error.
 
     Each model in the chain spends its own retries before the next is tried, and
-    only rate limits and outages fall back (spec §6.4). When every model fails the
-    caller gets the primary's error (on a retry, that of the model the retry starts
-    at), with the whole group as ``__cause__``.
+    only rate limits and outages fall back (spec §6.4), plus hand-offs in a chain of
+    decision models. When every model fails the caller gets the primary's error (on
+    a retry, that of the model the retry starts at), with the whole group as
+    ``__cause__``, or in a decision chain the last hand-off if any model gave one.
 
     A request that asks the model to retry its last response (invalid output, or a
     tool's ``ModelRetry``) starts at the model that gave that response, so the retry
@@ -919,7 +935,8 @@ class _ChainTail(FallbackModel):
         :param chain: the whole chain.
         :param start: the index of the member the request starts at.
         """
-        super().__init__(*chain.models[start:], fallback_on=FALLBACK_ON)
+        primary = cast("PolicyModel", chain.models[0]).catalog_id
+        super().__init__(*chain.models[start:], fallback_on=_fallback_on(primary))
         self.chain_name = chain.model_name
 
     @property
@@ -944,7 +961,7 @@ async def _exit_with(
 
 def _primary_error(
     group: FallbackExceptionGroup, chain: FallbackModel
-) -> LLMError | None:
+) -> Exception | None:
     """Return a copy of the chain's first member's error, to raise for the group.
 
     The first member is the primary, or on a retry the member that gave the response
@@ -956,7 +973,13 @@ def _primary_error(
     so the agent does not cancel it again. The copy carries that mark, since it is
     what the agent sees in place of the group. PydanticAI has no public way to read
     the mark, so this reads its attribute name from ``_continuation``.
+
+    In a chain of decision models where any member handed the step off, the last
+    hand-off is returned as it was raised instead: it is an answer, which tells the
+    caller more than another member's outage.
     """
+    if hand_offs := [e for e in group.exceptions if isinstance(e, DecisionHandOff)]:
+        return hand_offs[-1]
     first = cast("PolicyModel", chain.models[0]).catalog_id
     errors = [
         exc
@@ -1316,7 +1339,7 @@ def build_model(use_case: UseCase, *, settings: Settings | None = None) -> Model
     ]
     if len(models) == 1:
         return models[0]
-    return PolicyFallbackModel(*models, fallback_on=FALLBACK_ON)
+    return PolicyFallbackModel(*models, fallback_on=_fallback_on(use_case.model))
 
 
 def _chain(model: Model) -> Sequence[Model]:
