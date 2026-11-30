@@ -15,7 +15,7 @@ import json
 from collections.abc import Collection, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from opentelemetry.trace import Span
@@ -133,7 +133,11 @@ class _Call:
         if event_time.tzinfo is None or event_time.utcoffset() is None:
             msg = "event_time must be timezone-aware"
             raise ValueError(msg)
-        if event_time > datetime.now(event_time.tzinfo) + MAX_CLOCK_SKEW:
+        # In UTC, so every comparison is between instants: two datetimes sharing a
+        # tzinfo compare by wall clock and ignore fold, which gets a DST fall-back
+        # wrong.
+        event_time = event_time.astimezone(UTC)
+        if event_time > datetime.now(UTC) + MAX_CLOCK_SKEW:
             msg = "event_time is in the future"
             raise ValueError(msg)
         return NoteWrite(

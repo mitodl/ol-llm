@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from importlib.metadata import EntryPoint, EntryPoints
 from typing import Any, TypeVar
+from zoneinfo import ZoneInfo
 
 import ol_llm.memory
 import opik
@@ -324,6 +325,35 @@ def test_notes_that_break_the_contract_fail_before_the_backend(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         run(call(learner(in_memory())))
+
+
+def test_event_times_compare_as_instants_across_a_dst_fall_back() -> None:
+    # 2026-11-01 in New York: 01:45 EDT (fold=0) is 05:45 UTC, and the repeated
+    # 01:30 EST (fold=1) is 06:30 UTC, so the second note is the later event.
+    new_york = ZoneInfo("America/New_York")
+    first = datetime(2026, 11, 1, 1, 45, tzinfo=new_york)
+    second = datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=new_york)
+    notes = learner(in_memory())
+    run(prefer(notes, "Before the clocks went back.", first))
+    run(prefer(notes, "After the clocks went back.", second))
+    note = run(notes.get(PREF))
+    assert note.text == "After the clocks went back."
+    # Equality across zones is always False for an ambiguous time (PEP 495), so
+    # compare against the instant.
+    assert note.event_time == second.astimezone(UTC)
+    assert note.event_time.utcoffset() == timedelta(0)
+
+
+def test_a_returned_note_cannot_change_the_stored_one() -> None:
+    notes = learner(in_memory())
+    run(notes.put(PREF, "Weekends.", event_time=WHEN, metadata={"via": "chat"}))
+    for read in (
+        run(notes.get(PREF)),
+        run(notes.list())[0],
+        run(notes.search("weekends"))[0],
+    ):
+        read.metadata["via"] = "changed"  # type: ignore[index]
+    assert run(notes.get(PREF)).metadata == {"via": "chat"}
 
 
 def test_listed_and_open_subjects() -> None:

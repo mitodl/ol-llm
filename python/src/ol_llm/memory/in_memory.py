@@ -93,9 +93,16 @@ class InMemoryStore:
             self._banks.get(bank, {}).pop(stored_id, None)
 
     def notes(self, bank: str) -> builtins.list[Note]:
-        """Return a bank's notes, oldest write first."""
+        """Return copies of a bank's notes, oldest write first.
+
+        Copies, so a caller changing a returned note's metadata does not change
+        the stored note.
+        """
         with self._lock:
-            return builtins.list(self._banks.get(bank, {}).values())
+            return [
+                dataclasses.replace(note, metadata=dict(note.metadata))
+                for note in self._banks.get(bank, {}).values()
+            ]
 
     def forget(self, bank: str) -> int:
         """Delete a bank and fence it; return how many notes it held."""
