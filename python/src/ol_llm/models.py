@@ -69,7 +69,7 @@ from pydantic_ai.models import (
     _continuation,
     infer_model,
 )
-from pydantic_ai.models.decision import DecisionHandOff
+from pydantic_ai.models.decision import DecisionHandOff, DecisionModel
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.models.wrapper import WrapperModel
@@ -652,6 +652,27 @@ class PolicyModel(WrapperModel):
             model=self.catalog_id,
         )
 
+    async def _bounded(self, attempt: Awaitable[_T]) -> _T:
+        """Run one attempt of a decision model under the policy timeout as a whole.
+
+        The HTTP client's timeout bounds each read, so a server that keeps sending
+        bytes would keep the attempt open. A decision answer arrives in one piece,
+        so the whole attempt, an Entra token fetch included, gets one deadline, and
+        running past it is a read timeout: an outage, retried and failed over. A
+        chat response can legitimately stream for longer, so it is not bounded.
+        """
+        if not isinstance(self.wrapped, DecisionModel):
+            return await attempt
+        deadline = asyncio.timeout(self.policy.timeout_seconds)
+        try:
+            async with deadline:
+                return await attempt
+        except TimeoutError as exc:
+            if not deadline.expired():
+                raise
+            msg = f"No answer within {self.policy.timeout_seconds}s"
+            raise httpx2.ReadTimeout(msg) from exc
+
     async def request(
         self,
         messages: list[ModelMessage],
@@ -662,7 +683,9 @@ class PolicyModel(WrapperModel):
         settings = self._with_timeout(model_settings)
         provider = self._loop_model()
         response = await self._retrying(
-            lambda: provider.request(messages, settings, model_request_parameters)
+            lambda: self._bounded(
+                provider.request(messages, settings, model_request_parameters)
+            )
         )
         _stamp_answered_by(response, self.catalog_id)
         return response
@@ -684,7 +707,8 @@ class PolicyModel(WrapperModel):
                 messages, settings, model_request_parameters, run_context
             )
             try:
-                stream = await stream_cm.__aenter__()
+                # A decision model makes its whole request as the stream opens.
+                stream = await self._bounded(stream_cm.__aenter__())
             except Exception as exc:  # noqa: BLE001
                 await _sleep(self._retry_delay(exc, budget))
                 continue
@@ -1092,31 +1116,24 @@ class _TokenProviderAuth(httpx2.Auth):
 
     An Entra token refresh is a blocking HTTP call, which on the loop would stall
     every other task it runs. The client's timeout starts only once the request
-    is sent, so the fetch has its own, and running out of it is a connect timeout:
-    an outage, retried and failed over like any other.
+    is sent, so the fetch is bounded by the attempt's deadline
+    (``PolicyModel._bounded``). When that deadline cuts a stalled fetch off, the
+    worker thread keeps running until azure-identity's own call returns, so an
+    Entra outage holds one default-executor thread per attempt.
 
     :param token_provider: returns a current token, e.g. from
         ``azure.identity.get_bearer_token_provider``.
-    :param timeout_seconds: how long one fetch may take, the policy timeout.
     """
 
-    def __init__(
-        self, token_provider: Callable[[], str], timeout_seconds: float
-    ) -> None:
+    def __init__(self, token_provider: Callable[[], str]) -> None:
         """Keep the provider; each request calls it."""
         self._token_provider = token_provider
-        self._timeout_seconds = timeout_seconds
 
     async def async_auth_flow(
         self, request: httpx2.Request
     ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
         """Add the current token to the request."""
-        try:
-            async with asyncio.timeout(self._timeout_seconds):
-                token = await asyncio.to_thread(self._token_provider)
-        except TimeoutError as exc:
-            msg = f"No Entra token within {self._timeout_seconds}s"
-            raise httpx2.ConnectTimeout(msg, request=request) from exc
+        token = await asyncio.to_thread(self._token_provider)
         request.headers["Authorization"] = f"Bearer {token}"
         yield request
 
@@ -1175,9 +1192,7 @@ def _decision_provider(
     return _system_one_provider(
         settings.azure_decision_endpoint.rstrip("/") + AZURE_DECISION_PATH,
         policy,
-        auth=_TokenProviderAuth(
-            settings.azure_ad_token_provider, policy.timeout_seconds
-        ),
+        auth=_TokenProviderAuth(settings.azure_ad_token_provider),
     )
 
 

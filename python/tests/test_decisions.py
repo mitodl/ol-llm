@@ -4,7 +4,8 @@ built by ``build_model`` under the use case's policy."""
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Literal
@@ -75,13 +76,21 @@ def server() -> Iterator[Server]:
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
             pass
 
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    with serving(Handler) as state.url:
+        yield state
+
+
+@contextmanager
+def serving(handler: type[BaseHTTPRequestHandler]) -> Generator[str]:
+    """Serve ``handler`` on a local port and yield the server's URL."""
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
     httpd.daemon_threads = True
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
-    state.url = f"http://127.0.0.1:{httpd.server_address[1]}"
-    yield state
-    httpd.shutdown()
-    httpd.server_close()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
 
 
 @pytest.fixture
@@ -185,6 +194,53 @@ def test_a_stalled_entra_token_fetch_fails_at_the_policy_timeout(
     # Two attempts at 0.2s each, not the provider's own 5s.
     assert time.monotonic() - started < 2
     assert server.requests == []
+    assert len(decision_sleeps) == 1
+
+
+def test_a_server_that_keeps_sending_bytes_is_cut_off_at_the_policy_timeout(
+    decision_sleeps: list[float],
+) -> None:
+    done = threading.Event()
+
+    class Trickles(BaseHTTPRequestHandler):
+        """Sends a byte well inside each read timeout, and never the whole body."""
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers["content-length"]))
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", "1000")
+            self.end_headers()
+            try:
+                while not done.wait(0.05):
+                    self.wfile.write(b" ")
+                    self.wfile.flush()
+            except OSError:
+                return
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    started = time.monotonic()
+    with serving(Trickles) as url:
+        configure(Settings(environment="ci", systemone_base_url=url))
+        try:
+            with pytest.raises(LLMUnavailable):
+                complete_sync(
+                    use_case(
+                        "system-one:laya",
+                        timeout_seconds=0.3,
+                        max_retries=1,
+                        policy_reason="a short timeout to keep the test fast",
+                    ),
+                    "x",
+                    output_type=Reading,
+                )
+        finally:
+            done.set()
+
+    # Two attempts at 0.3s each; each read alone never times out.
+    assert time.monotonic() - started < 2
     assert len(decision_sleeps) == 1
 
 
