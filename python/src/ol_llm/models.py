@@ -1319,9 +1319,11 @@ def build_model(use_case: UseCase, *, settings: Settings | None = None) -> Model
         when the use case declares fallbacks.
     :rtype: Model
     :raises ValueError: on a model id not in ``provider:model`` form or that the
-        catalog lists as retired or as an embedding model, fallbacks behind a
-        route that falls back on its own, a provider the library does not build,
-        or an environment policy value that does not parse.
+        catalog lists as retired or as another kind than its provider builds
+        (e.g. an embedding model, or a decision model under a chat provider),
+        fallbacks of another kind than the primary, fallbacks behind a route
+        that falls back on its own, a provider the library does not build, or an
+        environment policy value that does not parse.
     """
     entries = catalog_entries(use_case, kind=None)
     policy = resolve_policy(use_case)
