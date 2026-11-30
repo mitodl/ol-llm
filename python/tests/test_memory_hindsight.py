@@ -15,6 +15,7 @@ import os
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -36,10 +37,16 @@ from ol_llm.memory import (
     MemoryTimeout,
     MemoryUnauthenticated,
     MemoryUnavailable,
+    NoteWrite,
     ServiceCredential,
 )
 from ol_llm.memory import hindsight as hindsight_module
-from ol_llm.memory.conformance import CHECKS, Check, ConformanceLearner
+from ol_llm.memory.conformance import (
+    CHECKS,
+    Check,
+    ConformanceLearner,
+    conformance_kinds,
+)
 from ol_llm.tracing import KeycloakClient
 
 _T = TypeVar("_T")
@@ -102,17 +109,45 @@ class Service:
         return [(r.method, r.url.path) for r in self.requests]
 
 
+EVENT = "2026-11-01T12:00:00+00:00"
+WRITTEN = "2026-11-02T08:30:00+00:00"
+
+
 def unit(
     document_id: str, text: str, tags: list[str] | None = None, **extra: object
 ) -> dict[str, object]:
-    writer = document_id.split(".", maxsplit=1)[0]
+    """A stored unit as the service lists it: ``<app>.<kind>[.<subject>]``."""
+    writer, kind, *_ = document_id.split(".")
     return {
         "id": str(uuid.uuid4()),
         "document_id": document_id,
         "text": text,
-        "tags": [f"app:{writer}"] if tags is None else tags,
+        "tags": [f"app:{writer}", f"kind:{kind}", "source:stated"]
+        if tags is None
+        else tags,
+        "mentioned_at": EVENT,
+        "updated_at": WRITTEN,
         **extra,
     }
+
+
+def write(
+    kind: str = "pace",
+    text: str = "Weekends.",
+    *,
+    subject: str | None = None,
+    course: str | None = None,
+    metadata: dict[str, str] | None = None,
+) -> NoteWrite:
+    return NoteWrite(
+        kind=kind,
+        source="observed" if course else "stated",
+        subject=subject,
+        course=course,
+        event_time=datetime.fromisoformat(EVENT),
+        text=text,
+        metadata=metadata or {},
+    )
 
 
 def page(*items: dict[str, object], total: int | None = None) -> httpx2.Response:
@@ -154,9 +189,9 @@ def learner_notes(service: Service, app: str = "learn-ai") -> Any:  # noqa: ANN4
     return service.backend(app).learner(LearnerCredential(LEARNER_TOKEN))
 
 
-def test_put_retains_under_the_apps_document_id_and_tag() -> None:
+def test_put_retains_under_the_apps_document_id_and_tags() -> None:
     service = Service().on("POST", f"{BANK}/memories", RETAINED)
-    run(learner_notes(service).put("pace", "Weekends.", metadata={"source": "chat"}))
+    run(learner_notes(service).put(write(metadata={"via": "chat"})))
 
     [request] = service.requests
     assert request.headers["authorization"] == f"Bearer {LEARNER_TOKEN}"
@@ -165,9 +200,10 @@ def test_put_retains_under_the_apps_document_id_and_tag() -> None:
         "items": [
             {
                 "content": "Weekends.",
+                "timestamp": EVENT,
                 "document_id": "learn-ai.pace",
-                "tags": ["app:learn-ai"],
-                "metadata": {"source": "chat"},
+                "tags": ["app:learn-ai", "kind:pace", "source:stated"],
+                "metadata": {"via": "chat"},
                 "resolve_entities": True,
             }
         ],
@@ -178,12 +214,27 @@ def test_put_retains_under_the_apps_document_id_and_tag() -> None:
     )
 
 
+def test_put_of_a_course_note_carries_its_subject_and_course() -> None:
+    service = Service().on("POST", f"{BANK}/memories", RETAINED)
+    course = "course-v1:MITx+6.00x+1T2026"
+    run(learner_notes(service).put(write("obs", subject="recursion", course=course)))
+
+    [item] = json.loads(service.requests[0].content)["items"]
+    assert item["document_id"] == "learn-ai.obs.recursion"
+    assert item["tags"] == [
+        "app:learn-ai",
+        "kind:obs",
+        "source:observed",
+        f"course:{course}",
+    ]
+
+
 def test_list_reads_every_page_and_groups_units_by_note() -> None:
     service = Service().on(
         "GET",
         f"{BANK}/memories/list",
         page(
-            unit("learn-ai.pace", "Part one.", metadata={"source": "chat"}),
+            unit("learn-ai.pace", "Part one.", metadata={"via": "chat"}),
             unit("mit-learn.goal", "A certificate."),
             total=3,
         ),
@@ -191,12 +242,62 @@ def test_list_reads_every_page_and_groups_units_by_note() -> None:
     )
     notes = run(learner_notes(service).list())
 
-    assert [(n.app, n.key, n.text, dict(n.metadata)) for n in notes] == [
-        ("learn-ai", "pace", "Part one.\nPart two.", {"source": "chat"}),
+    assert [(n.app, n.kind, n.text, dict(n.metadata)) for n in notes] == [
+        ("learn-ai", "pace", "Part one.\nPart two.", {"via": "chat"}),
         ("mit-learn", "goal", "A certificate.", {}),
     ]
     offsets = [r.url.params["offset"] for r in service.requests]
     assert offsets == ["0", "2"]
+    assert "tags" not in service.requests[0].url.params
+
+
+def test_a_listed_note_carries_its_kind_source_subject_course_and_times() -> None:
+    course = "course-v1:MITx+6.00x+1T2026"
+    service = Service().on(
+        "GET",
+        f"{BANK}/memories/list",
+        page(
+            unit(
+                "open-edx.obs.recursion",
+                "Misses base cases.",
+                tags=[
+                    "app:open-edx",
+                    "kind:obs",
+                    "source:observed",
+                    f"course:{course}",
+                ],
+            )
+        ),
+    )
+    [note] = run(learner_notes(service).list(kinds=["obs"]))
+
+    assert (note.app, note.kind, note.source, note.subject, note.course) == (
+        "open-edx",
+        "obs",
+        "observed",
+        "recursion",
+        course,
+    )
+    assert note.event_time == datetime.fromisoformat(EVENT)
+    assert note.written_at == datetime.fromisoformat(WRITTEN)
+    assert note.id == "open-edx.obs.recursion"
+    params = service.requests[0].url.params
+    assert params.get_list("tags") == ["kind:obs"]
+    assert params["tags_match"] == "any_strict"
+
+
+def test_a_chunked_note_takes_its_first_chunks_event_time() -> None:
+    later = "2026-11-01T12:00:10+00:00"
+    service = Service().on(
+        "GET",
+        f"{BANK}/memories/list",
+        page(
+            chunk("learn-ai.essay", "Two.", 1, mentioned_at=later),
+            chunk("learn-ai.essay", "One.", 0),
+        ),
+    )
+    [note] = run(learner_notes(service).list())
+    assert note.event_time == datetime.fromisoformat(EVENT)
 
 
 def test_an_empty_memory_lists_and_searches_as_empty() -> None:
@@ -219,8 +320,28 @@ def test_get_reads_one_document() -> None:
     )
     note = run(learner_notes(service).get("goal", app="mit-learn"))
 
-    assert (note.app, note.key, note.text) == ("mit-learn", "goal", "A certificate.")
+    assert (note.app, note.kind, note.text) == ("mit-learn", "goal", "A certificate.")
     assert service.requests[0].url.params["document_id"] == "mit-learn.goal"
+
+
+def test_get_and_delete_name_the_subjects_document() -> None:
+    service = (
+        Service()
+        .on(
+            "GET",
+            f"{BANK}/memories/list",
+            page(unit("learn-ai.obs.loops", "Writes loops.")),
+        )
+        .on(
+            "DELETE",
+            f"{BANK}/documents/learn-ai.obs.loops",
+            httpx2.Response(404, json={"detail": "not found"}),
+        )
+    )
+    notes = learner_notes(service)
+    assert run(notes.get("obs", subject="loops")).subject == "loops"
+    run(notes.delete("obs", subject="loops"))
+    assert service.requests[0].url.params["document_id"] == "learn-ai.obs.loops"
 
 
 def test_get_of_a_missing_note_is_not_found() -> None:
@@ -269,7 +390,7 @@ def test_search_recalls_within_the_budget_and_keeps_the_limit() -> None:
     )
     found = run(learner_notes(service).search("notes", limit=2))
 
-    assert [(n.key, n.text, n.score) for n in found] == [
+    assert [(n.kind, n.text, n.score) for n in found] == [
         ("n0", "Note 0.", 1.0),
         ("n1", "Note 1.", 0.9),
     ]
@@ -279,6 +400,18 @@ def test_search_recalls_within_the_budget_and_keeps_the_limit() -> None:
         "trace": False,
         "tags_match": "any",
     }
+
+
+def test_search_of_some_kinds_filters_on_their_tags() -> None:
+    service = Service().on(
+        "POST", f"{BANK}/memories/recall", httpx2.Response(200, json={"results": []})
+    )
+    run(learner_notes(service).search("notes", kinds={"obs", "goal"}))
+    body = json.loads(service.requests[0].content)
+    assert (body["tags"], body["tags_match"]) == (
+        ["kind:goal", "kind:obs"],
+        "any_strict",
+    )
 
 
 def test_a_chunked_note_is_read_whole_in_chunk_order() -> None:
@@ -326,7 +459,7 @@ def test_search_returns_each_note_once_whole_with_its_best_score() -> None:
     )
     found = run(learner_notes(service).search("essay", limit=2))
 
-    assert [(n.app, n.key, n.text, n.score) for n in found] == [
+    assert [(n.app, n.kind, n.text, n.score) for n in found] == [
         ("learn-ai", "essay", "Part one.\nPart two.", 0.9),
         ("mit-learn", "goal", "A certificate.", 0.8),
     ]
@@ -370,7 +503,7 @@ def test_a_refused_write_raises_by_status(status: int, error: type[Exception]) -
         "POST", f"{BANK}/memories", httpx2.Response(status, json={"detail": "no"})
     )
     with pytest.raises(error) as raised:
-        run(learner_notes(service).put("pace", "Weekends."))
+        run(learner_notes(service).put(write()))
     assert type(raised.value) is error
     assert raised.value.status_code == status  # type: ignore[attr-defined]
     assert len(service.requests) == 1
@@ -382,7 +515,7 @@ def test_an_error_message_leaves_out_the_response_body() -> None:
         "POST", f"{BANK}/memories", httpx2.Response(422, json=echoed)
     )
     with pytest.raises(MemoryRejected) as raised:
-        run(learner_notes(service).put("pace", "Weekends."))
+        run(learner_notes(service).put(write()))
     assert "Weekends" not in str(raised.value)
     assert "422" in str(raised.value)
 
@@ -414,7 +547,7 @@ def test_a_transport_failure_is_classified_by_type(
 
     service = Service().on("POST", f"{BANK}/memories", fail)
     with pytest.raises(error) as caught:
-        run(learner_notes(service).put("pace", "Weekends."))
+        run(learner_notes(service).put(write()))
     assert type(caught.value) is error
     assert caught.value.__cause__ is raised
 
@@ -437,7 +570,7 @@ def test_a_service_token_is_refreshed_once_after_a_401() -> None:
     )
     tokens = Tokens("old", "new")
     notes = service.backend().general("courses", ServiceCredential(tokens))
-    run(notes.put("schedule", "Every spring."))
+    run(notes.put(write("schedule", "Every spring.")))
 
     assert [r.headers["authorization"] for r in service.requests] == [
         "Bearer old",
@@ -471,7 +604,16 @@ def test_service_calls_need_tokens() -> None:
     [
         unit("learn-ai.pace", "secret text", tags=[]),
         unit("learn-ai.pace", "secret text", tags=["app:learn-ai", "app:mit-learn"]),
-        unit("other.pace", "secret text", tags=["app:learn-ai"]),
+        unit("other.pace", "secret text", tags=["app:learn-ai", "kind:pace"]),
+        # Written before the note contract: an app tag and nothing else.
+        unit("learn-ai.pace", "secret text", tags=["app:learn-ai"]),
+        unit("learn-ai.pace", "secret text", mentioned_at=None),
+        unit(
+            "learn-ai.pace",
+            "secret text",
+            tags=["app:learn-ai", "kind:pace", "source:guessed"],
+        ),
+        unit("learn-ai.pace.a.b", "secret text"),
         {"id": "observation-1", "text": "secret text", "tags": None},
     ],
 )
@@ -498,8 +640,8 @@ def test_a_unit_no_app_wrote_is_skipped_and_logged_without_its_text(
     )
     notes = learner_notes(service)
 
-    assert [n.key for n in run(notes.list())] == ["goal"]
-    assert [n.key for n in run(notes.search("anything"))] == ["goal"]
+    assert [n.kind for n in run(notes.list())] == ["goal"]
+    assert [n.kind for n in run(notes.search("anything"))] == ["goal"]
     assert str(stray["id"]) in caplog.text
     assert "secret text" not in caplog.text
 
@@ -784,6 +926,7 @@ class LiveHarness:
                 if app == config.general_writer
                 else None,
                 admin_tokens=ClientCredentialsTokens(keycloak(config.admin)),
+                kinds=conformance_kinds(self.apps, self.general_writer),
             )
         return memory
 

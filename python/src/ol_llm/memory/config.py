@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING
 
 from ol_llm.memory.in_memory import InMemoryBackend
 from ol_llm.memory.interface import DEFAULT_TIMEOUT_SECONDS, MemoryBackend
+from ol_llm.memory.kinds import NoteKinds
 from ol_llm.memory.service import Memory
 from ol_llm.memory.tokens import (
     GENERAL_SCOPE,
@@ -219,13 +220,16 @@ def backend_factory(name: str) -> BackendFactory:
     return _backends.get(name)
 
 
-def build_memory(config: MemoryConfig | None = None) -> Memory:
+def build_memory(
+    config: MemoryConfig | None = None, *, kinds: NoteKinds | None = None
+) -> Memory:
     """Build the app's memory client from configuration.
 
     Build one at startup and share it; ``Memory.learner`` is what each request
     calls.
 
     :param config: the configuration; read from the environment when omitted.
+    :param kinds: the note kind registry; the released one when omitted.
     :returns: the client.
     :rtype: Memory
     :raises ValueError: if the configuration is incomplete or names no backend.
@@ -243,4 +247,5 @@ def build_memory(config: MemoryConfig | None = None) -> Memory:
         admin_tokens=None
         if config.admin_client is None
         else ClientCredentialsTokens(config.admin_client),
+        kinds=kinds,
     )
