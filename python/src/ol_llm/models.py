@@ -1096,19 +1096,28 @@ def _google_provider(provider: str, policy: CallPolicy) -> Provider[Any]:
         _raise_missing_extra("google", exc)
     # The SDK retries only when given a retry config, and none is passed. The
     # provider reads the request timeout from the client's read timeout.
-    new_client = partial(httpx2.AsyncClient, timeout=policy.timeout_seconds)
-    http_client = new_client()
-    google: Provider[Any] = (
-        GoogleCloudProvider(http_client=http_client)
-        if provider == "google-cloud"
-        else GoogleProvider(http_client=http_client)
+    build = GoogleCloudProvider if provider == "google-cloud" else GoogleProvider
+    return _owning_client(
+        lambda client: build(http_client=client),
+        partial(httpx2.AsyncClient, timeout=policy.timeout_seconds),
     )
-    # A provider leaves a client it was given open. Give it this one as if it had
-    # made it, so exiting the provider closes it and entering again makes a new
-    # one, as without a client.
-    google._own_http_client = http_client  # noqa: SLF001
-    google._http_client_factory = new_client  # noqa: SLF001
-    return google
+
+
+def _owning_client(
+    build: Callable[[httpx2.AsyncClient], Provider[Any]],
+    new_client: Callable[[], httpx2.AsyncClient],
+) -> Provider[Any]:
+    """Build a provider on a client of ours that the provider treats as its own.
+
+    A provider leaves a client it was given open. This gives it one as if it had
+    made it, so exiting the provider closes it and entering again makes a new one
+    with ``new_client``, as without a client.
+    """
+    http_client = new_client()
+    provider = build(http_client)
+    provider._own_http_client = http_client  # noqa: SLF001
+    provider._http_client_factory = new_client  # noqa: SLF001
+    return provider
 
 
 def _mistral_provider() -> Provider[Any]:
@@ -1170,17 +1179,14 @@ def _system_one_provider(
 ) -> Provider[Any]:
     from pydantic_ai.providers.system_one import SystemOneProvider  # noqa: PLC0415
 
-    # A client of the provider's own, as for Google: exiting the provider closes
-    # it and entering again makes a new one. It carries the policy timeout and,
-    # for Azure, the token on each request.
-    new_client = partial(httpx2.AsyncClient, timeout=policy.timeout_seconds, auth=auth)
-    http_client = new_client()
-    provider = SystemOneProvider(
-        base_url=base_url, api_key=api_key, http_client=http_client
+    # The client carries the policy timeout and, for Azure, the token on each
+    # request.
+    return _owning_client(
+        lambda client: SystemOneProvider(
+            base_url=base_url, api_key=api_key, http_client=client
+        ),
+        partial(httpx2.AsyncClient, timeout=policy.timeout_seconds, auth=auth),
     )
-    provider._own_http_client = http_client  # noqa: SLF001
-    provider._http_client_factory = new_client  # noqa: SLF001
-    return provider
 
 
 def _decision_provider(
