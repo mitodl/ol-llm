@@ -34,9 +34,12 @@ from ol_llm import (
     tracing,
 )
 from ol_llm.models import agent_over, build_agent, build_model
+from ol_llm.settings import Settings, configure
 from ol_llm.testing import tracing_disabled
+from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations.opik_destination import PROJECT_NAME
 from ol_llm.tracing import TracingConfig, configure_tracing
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
@@ -155,6 +158,55 @@ def test_model_spans_land_in_the_root_trace(exported: InMemorySpanExporter) -> N
     spans = exported.get_finished_spans()
     assert {span.name for span in spans} >= {"invoke_agent summary"}
     assert {(s.attributes or {}).get("opik.trace_id") for s in spans} == {trace.id}
+
+
+def test_model_spans_carry_the_environment_of_their_trace(
+    exported: InMemorySpanExporter,
+) -> None:
+    configure(Settings(environment="qa"))
+    agent = agent_for(SUMMARY, replying("a summary"))
+
+    with opik.record_traces_locally() as storage:
+        run_sync(agent, "summarize")
+        [trace] = storage.trace_trees
+    tracing.flush()
+
+    spans = exported.get_finished_spans()
+    assert "invoke_agent summary" in {span.name for span in spans}
+    assert any(span.name.startswith("chat ") for span in spans)
+    assert trace.environment == "qa"
+    assert {
+        span.resource.attributes.get(DEPLOYMENT_ENVIRONMENT_NAME) for span in spans
+    } == {"qa"}
+    # As the OTLP request carries it, where Opik reads it.
+    [resource_spans] = encode_spans(spans).resource_spans
+    assert {
+        attribute.key: attribute.value.string_value
+        for attribute in resource_spans.resource.attributes
+    }[DEPLOYMENT_ENVIRONMENT_NAME] == "qa"
+
+
+def test_an_agent_built_after_reconfiguring_traces_the_new_environment(
+    exported: InMemorySpanExporter,
+) -> None:
+    environments: dict[str, str] = {}
+    for environment in ("qa", "production"):
+        configure(Settings(environment=environment))
+        with opik.record_traces_locally() as storage:
+            run_sync(agent_for(SUMMARY, replying("a summary")), "summarize")
+            [trace] = storage.trace_trees
+        environments[trace.id] = trace.environment
+    tracing.flush()
+
+    spans = exported.get_finished_spans()
+    assert set(environments.values()) == {"qa", "production"}
+    assert {
+        (
+            (span.attributes or {})["opik.trace_id"],
+            span.resource.attributes.get(DEPLOYMENT_ENVIRONMENT_NAME),
+        )
+        for span in spans
+    } == set(environments.items())
 
 
 def test_the_user_id_reaches_the_provider() -> None:

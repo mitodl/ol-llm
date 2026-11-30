@@ -8,7 +8,10 @@ configured trace destination (``ol_llm.trace_destinations``), Opik by default. O
 is used only when ``OPIK_URL_OVERRIDE`` names the instance (or an ``OPIK_API_KEY``
 is set): the SDK's default is Comet's hosted Opik, and spans carry prompts and
 completions. Otherwise that destination is left out with a warning, the others
-keep their spans, and with none left runs are untraced.
+keep their spans, and with none left runs are untraced. The provider's resource
+names the app as ``service.name`` and ``Settings.environment`` as
+``deployment.environment.name``, which Opik reads as the environment of a span sent
+over OTLP from comet-ml/opik#9905 on.
 
 Configuration is the environment: ``OL_LLM_TRACE_DESTINATIONS`` names the
 destinations, ``OL_LLM_TRACE_CONTENT`` says whether traces carry content, and
@@ -35,7 +38,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from opentelemetry.context import Context
-from opentelemetry.sdk.resources import Resource
+from opentelemetry.sdk.resources import SERVICE_NAME, Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.sampling import Decision, Sampler, SamplingResult
 from opentelemetry.trace import Link, SpanKind, TraceState
@@ -52,6 +55,8 @@ from ol_llm.keycloak import (
     RequestsBearerAuth,
 )
 from ol_llm.loops import register_at_fork
+from ol_llm.settings import get_settings
+from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations import (
     DEFAULT_DESTINATIONS,
     DestinationSettings,
@@ -196,7 +201,7 @@ class _Tracing:
     config: TracingConfig
     tokens: KeycloakTokens | None
     destinations: tuple[TraceDestination, ...]
-    providers: dict[str, TracerProvider] = field(default_factory=dict)
+    providers: dict[tuple[str, str], TracerProvider] = field(default_factory=dict)
     used: bool = False
     sdk_client_used: bool = False
 
@@ -337,6 +342,10 @@ def active() -> bool:
 def tracer_provider(app: str) -> TracerProvider | None:
     """Return the tracer provider for an app's spans.
 
+    One per app and ``Settings.environment``, so after ``ol_llm.settings.configure``
+    names another environment, agents built from then on get a provider whose
+    spans carry it.
+
     :param app: the app; a span outside any call goes to its project.
     :returns: the provider, or ``None`` when tracing is off or no destination
         remains (each named one was not configured).
@@ -346,14 +355,17 @@ def tracer_provider(app: str) -> TracerProvider | None:
         state = _state()
         if not state.config.enabled or not state.destinations:
             return None
-        if (provider := state.providers.get(app)) is None:
-            provider = state.providers[app] = _build_provider(app, state)
+        key = (app, get_settings().environment)
+        if (provider := state.providers.get(key)) is None:
+            provider = state.providers[key] = _build_provider(*key, state)
         return provider
 
 
-def _build_provider(app: str, state: _Tracing) -> TracerProvider:
+def _build_provider(app: str, environment: str, state: _Tracing) -> TracerProvider:
     provider = TracerProvider(
-        resource=Resource.create({"service.name": app}),
+        resource=Resource.create(
+            {SERVICE_NAME: app, DEPLOYMENT_ENVIRONMENT_NAME: environment}
+        ),
         sampler=ActiveSampler(),
     )
     for destination in state.destinations:
