@@ -66,6 +66,7 @@ def conformance_kinds(apps: tuple[str, str], general_writer: str) -> NoteKinds:
                 "apps": list(apps),
                 "scope": "learner",
                 "course": True,
+                "open_subjects": True,
             },
             FACT: {
                 **common,
@@ -203,10 +204,10 @@ async def check_course_and_subject_round_trip(harness: ConformanceHarness) -> No
     )
 
 
-async def check_later_event_replaces_older_is_dropped(
+async def check_an_older_event_is_dropped(
     harness: ConformanceHarness,
 ) -> None:
-    """Check that only a later event replaces a note of the same kind and subject."""
+    """Check that a later or equal event replaces a note, and an older one does not."""
     learner = await harness.new_learner()
     notes = await _learner(harness, learner, harness.apps[0])
     await _prefer(notes, "Studies on weekends.", EARLIER)
@@ -216,10 +217,11 @@ async def check_later_event_replaces_older_is_dropped(
     await _prefer(notes, "A delayed retry from before.", EARLIER)
     note = await notes.get(PREFERENCE)
     _expect(note.text == "Studies before work.", "an older event replaced the note")
-    await _prefer(notes, "Same event, sent again.", LATER)
+    await _prefer(notes, "Recomputed from the same evidence.", LATER)
     note = await notes.get(PREFERENCE)
     _expect(
-        note.text == "Studies before work.", "an equal event time replaced the note"
+        note.text == "Recomputed from the same evidence.",
+        "an equal event time did not replace the note",
     )
     listed = [n for n in await notes.list() if n.kind == PREFERENCE]
     _expect(len(listed) == 1, f"list holds {len(listed)} notes for one kind")
@@ -410,7 +412,7 @@ Check = Callable[[ConformanceHarness], Awaitable[None]]
 CHECKS: tuple[Check, ...] = (
     check_put_get_round_trip,
     check_course_and_subject_round_trip,
-    check_later_event_replaces_older_is_dropped,
+    check_an_older_event_is_dropped,
     check_subjects_accumulate,
     check_get_missing_is_not_found,
     check_search_finds_the_note,

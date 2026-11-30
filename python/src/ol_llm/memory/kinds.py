@@ -18,7 +18,13 @@ from functools import cache
 from importlib.resources import files
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 KINDS_RESOURCE = "memory/kinds.toml"
 
@@ -30,6 +36,10 @@ KindScope = Literal["learner", "general"]
 
 _KIND_NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
 _APP_NAME = re.compile(r"[a-z][a-z0-9-]{0,62}")
+
+SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
+"""The shape of a note subject. A kind either lists its subjects or, with
+``open_subjects``, takes any subject of this shape."""
 
 COURSE_ID = re.compile(r"course-v1:[A-Za-z0-9_.-]+\+[A-Za-z0-9_.-]+\+[A-Za-z0-9_.-]+")
 """The platform's course-key pattern, e.g. ``course-v1:MITx+6.00.1x+2T2026``."""
@@ -83,12 +93,65 @@ class NoteKind(BaseModel):
     course: bool
     max_chars: int
     model_check: bool
+    subjects: tuple[str, ...] = ()
+    open_subjects: bool = False
     retention_days: int | None = None
 
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
         return check_kind_name(value)
+
+    @field_validator("subjects", mode="before")
+    @classmethod
+    def _subjects(cls, value: object) -> tuple[str, ...]:
+        if not isinstance(value, Sequence) or isinstance(value, str):
+            msg = "subjects is a list of subjects"
+            raise ValueError(msg)  # noqa: TRY004 - pydantic reports ValueError
+        for subject in value:
+            if not isinstance(subject, str) or not SUBJECT.fullmatch(subject):
+                msg = (
+                    f"subjects are lowercase letters, digits, _ and -, not {subject!r}"
+                )
+                raise ValueError(msg)
+        return tuple(value)
+
+    @model_validator(mode="after")
+    def _one_subject_rule(self) -> "NoteKind":
+        if self.open_subjects and self.subjects:
+            msg = "a kind with open_subjects lists no subjects"
+            raise ValueError(msg)
+        return self
+
+    def check_subject(self, subject: str | None) -> str | None:
+        """Return ``subject`` if notes of this kind may have it.
+
+        :param subject: the subject, or ``None`` for none.
+        :returns: the subject.
+        :rtype: str | None
+        :raises ValueError: if the kind takes no subject, the subject is not one
+            the kind lists, or, for a kind with open subjects, it is not a slug.
+        """
+        if subject is None:
+            return None
+        if self.open_subjects:
+            if not SUBJECT.fullmatch(subject):
+                msg = (
+                    f"note subjects are lowercase letters, digits, _ and -, "
+                    f"not {subject!r}"
+                )
+                raise ValueError(msg)
+            return subject
+        if not self.subjects:
+            msg = f"{self.name!r} notes take no subject"
+            raise ValueError(msg)
+        if subject not in self.subjects:
+            msg = (
+                f"{subject!r} is not a subject of {self.name!r} notes; "
+                f"those are {', '.join(self.subjects)}"
+            )
+            raise ValueError(msg)
+        return subject
 
     @field_validator("apps", mode="before")
     @classmethod

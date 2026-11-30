@@ -10,7 +10,7 @@ A note is one document, ``<app>.<kind>[.<subject>]``, tagged ``app:<app>``,
 ``course:<course key>`` (spec §5.5). Its event time is the retain ``timestamp``,
 which the service stores as each unit's ``mentioned_at``; its write time is the
 unit's ``updated_at``. A second ``put`` of the same document replaces the note
-when its event is later, and the server refuses one app changing another's note.
+unless its event is older, and the server refuses one app changing another's note.
 
 It sends with ``hindsight-client``'s generated API (the ``memory`` extra), which
 takes the bearer token per call, so one ``ApiClient`` per event loop serves every

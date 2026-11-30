@@ -36,10 +36,10 @@ from ol_llm.memory.interface import (
     ServiceCredential,
     TokenSource,
     check_general_name,
-    check_subject,
 )
 from ol_llm.memory.kinds import (
     KindScope,
+    NoteKind,
     NoteKinds,
     check_course,
     load_note_kinds,
@@ -54,7 +54,7 @@ Scope = Literal["learner", "general", "admin"]
 
 MAX_CLOCK_SKEW = timedelta(minutes=1)
 """How far past now an event time may be. A later one is refused: it would also
-stop every correction until that time, since only a later event replaces a note."""
+stop every correction until that time, since an older event never replaces a note."""
 
 _AttributeValue = str | int | float | bool | Sequence[str]
 
@@ -74,6 +74,13 @@ class _Call:
         if capability not in self.backend.capabilities:
             msg = f"the {self.backend.name} memory backend does not support {operation}"
             raise MemoryUnsupported(msg, operation=operation)
+
+    def registered(self, name: str) -> NoteKind:
+        """Return the kind ``name``, refusing one the registry does not list."""
+        if (kind := self.kinds.get(name)) is None:
+            msg = f"not registered note kinds: {name}"
+            raise ValueError(msg)
+        return kind
 
     def readable(self, kinds: Collection[str] | None) -> builtins.list[str] | None:
         """Return ``kinds`` as a list, refusing a name the registry does not list."""
@@ -105,8 +112,7 @@ class _Call:
         """Check a note against the registry and return what the backend stores."""
         scope: KindScope = "general" if self.scope == "general" else "learner"
         kind = self.kinds.writable(kind_name, app=self.backend.app, scope=scope)
-        if subject is not None:
-            check_subject(subject)
+        kind.check_subject(subject)
         if kind.course and course is None:
             msg = f"{kind.name!r} notes carry a course"
             raise ValueError(msg)
@@ -246,7 +252,7 @@ class _Notes:
     ) -> None:
         """Store this app's note, replacing one of the same kind and subject.
 
-        A note whose event is not later than the stored note's is dropped, so a
+        A note whose event is older than the stored note's is dropped, so a
         delayed retry cannot overwrite newer evidence. There is no update in place.
 
         :param kind: a kind the registry lists for this app, e.g.
@@ -294,9 +300,7 @@ class _Notes:
             valid.
         :raises MemoryNotFound: if there is no such note.
         """
-        self._call.readable([kind])
-        if subject is not None:
-            check_subject(subject)
+        self._call.registered(kind).check_subject(subject)
         writer = app or self.app
         with self._call.span(
             "get", {**_identity(kind, subject), attrs.MEMORY_WRITER: writer}
@@ -345,9 +349,7 @@ class _Notes:
             valid.
         :raises MemoryForbidden: if this credential may not write here.
         """
-        self._call.readable([kind])
-        if subject is not None:
-            check_subject(subject)
+        self._call.registered(kind).check_subject(subject)
         with self._call.span("delete", _identity(kind, subject)):
             await self._store.delete(kind, subject=subject)
 

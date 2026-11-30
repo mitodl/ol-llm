@@ -812,15 +812,19 @@ rather than another app's key names.
 
 `event_time` is required and never defaulted: it is when what the note describes happened
 (for an inferred note, the time of its oldest evidence). A `put` replaces the note of the
-same app, kind and subject only when its event is later; an older one is dropped, so a
-delayed retry cannot overwrite newer evidence. Notes of different kinds are all evidence,
+same app, kind and subject unless its event is older; an older one is dropped, so a
+delayed retry cannot overwrite newer evidence. An equal event time replaces, so an
+inferred note recomputed from the same oldest evidence still updates. Notes of different kinds are all evidence,
 with no precedence between them. Each `Note` comes back with its `kind`, `source`,
 `subject`, `course`, `event_time` and `written_at`.
 
-Subjects are lowercase letters, digits, `_` and `-`, from the writer's own closed set (a
-bot, a topic in the course outline), and never carry learner content, because the service
-redacts note text and metadata (emails, phone numbers, secrets) but not document ids or
-tags. Names and assessment content are not redacted, so keeping them out is the
+Subjects end up in document ids and trace attributes, which the service does not redact
+(it redacts note text and metadata: emails, phone numbers, secrets). So the registry fixes
+them per kind: a kind lists its subjects (`bot-instruction` takes one of learn-ai's bot
+names), takes none (`stated-preference`), or, where the writer's subjects are not known in
+advance (a topic in a course's structure), sets `open_subjects` and accepts any lowercase
+slug. For an open kind the library checks the shape only, and the writer is responsible
+for keeping learner text out of it. Names and assessment content are not redacted, so keeping them out is the
 extraction gate's job.
 
 General memory is read with any app's learner handle (`notes.general("courses")`) and

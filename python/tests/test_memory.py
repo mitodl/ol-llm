@@ -187,7 +187,7 @@ def test_spans_carry_no_note_content_without_include_content(
     run(notes.search("secret text"))
     run(notes.get(PREF))
     with pytest.raises(MemoryNotFound):
-        run(notes.get(PREF, subject="missing"))
+        run(notes.get("bot-instruction", subject="tutor"))
 
     recorded = spans(exported)
     assert len(recorded) == 4
@@ -277,12 +277,20 @@ NOW = datetime.now(UTC)
             "not registered to write",
         ),
         (
-            lambda notes: notes.put(PREF, "x", event_time=WHEN, subject="Has Spaces"),
-            "subjects",
+            lambda notes: notes.put(PREF, "x", event_time=WHEN, subject="pace"),
+            "take no subject",
         ),
         (
-            lambda notes: notes.put(PREF, "x", event_time=WHEN, subject="a.b"),
-            "subjects",
+            lambda notes: notes.put(
+                "bot-instruction", "x", event_time=WHEN, subject="search-summary"
+            ),
+            "not a subject of 'bot-instruction' notes",
+        ),
+        (
+            lambda notes: notes.put(
+                "bot-instruction", "x", event_time=WHEN, subject="a.b"
+            ),
+            "not a subject",
         ),
         (
             lambda notes: notes.put(
@@ -301,7 +309,8 @@ NOW = datetime.now(UTC)
             "in the future",
         ),
         (lambda notes: notes.get(""), "not registered note kinds"),
-        (lambda notes: notes.get(PREF, subject="a" * 64), "subjects"),
+        (lambda notes: notes.get(PREF, subject="a"), "take no subject"),
+        (lambda notes: notes.delete("bot-instruction", subject="x"), "not a subject"),
         (lambda notes: notes.delete("unknown"), "not registered note kinds"),
         (lambda notes: notes.list(kinds=["unknown"]), "not registered note kinds"),
         (lambda notes: notes.list(kinds=[]), "kinds is empty"),
@@ -315,6 +324,16 @@ def test_notes_that_break_the_contract_fail_before_the_backend(
 ) -> None:
     with pytest.raises(ValueError, match=message):
         run(call(learner(in_memory())))
+
+
+def test_listed_and_open_subjects() -> None:
+    notes = learner(in_memory())
+    run(notes.put("bot-instruction", "Short.", event_time=WHEN, subject="tutor"))
+    assert run(notes.get("bot-instruction", subject="tutor")).text == "Short."
+    open_kind = load_note_kinds().kinds["performance-observation"]
+    assert open_kind.check_subject("unit-3_recursion") == "unit-3_recursion"
+    with pytest.raises(ValueError, match="lowercase"):
+        open_kind.check_subject("Unit 3")
 
 
 def test_a_kind_that_takes_a_course_needs_one() -> None:
@@ -367,6 +386,8 @@ def test_the_released_registry_parses() -> None:
         ({"max_chars": 0}, "positive"),
         ({"surprise": True}, "Extra inputs"),
         ({"course": "yes"}, "course"),
+        ({"subjects": ["Has Spaces"]}, "subjects are lowercase"),
+        ({"subjects": ["a"], "open_subjects": True}, "lists no subjects"),
     ],
 )
 def test_a_malformed_registry_entry_is_refused(

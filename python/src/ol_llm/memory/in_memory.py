@@ -2,7 +2,7 @@
 
 It enforces what the deployed service enforces, so code tested against it behaves
 the same against Hindsight: one memory per learner shared by every app, writes
-stamped with the writing app, a note replaced only by one with a later event,
+stamped with the writing app, a note never replaced by one with an older event,
 general memory written only under a service credential, and a forget that fences
 the learner's memory against later writes.
 
@@ -68,7 +68,7 @@ class InMemoryStore:
             self._fences.clear()
 
     def write(self, bank: str, note: Note) -> None:
-        """Store a note unless the bank is fenced or holds a note with a later event.
+        """Store a note unless the bank is fenced or holds the note with a later event.
 
         The check and the write share one lock, as the service checks the event
         time in the write's transaction.
@@ -81,7 +81,7 @@ class InMemoryStore:
                 raise MemoryFenced(msg, operation="put", status_code=409)
             notes = self._banks.setdefault(bank, {})
             stored = notes.get(note.id)
-            if stored is not None and stored.event_time >= note.event_time:
+            if stored is not None and stored.event_time > note.event_time:
                 return
             # Removed first, so a replaced note lists as the newest.
             notes.pop(note.id, None)

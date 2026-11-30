@@ -30,34 +30,14 @@ DEFAULT_SEARCH_LIMIT = 3
 DEFAULT_TIMEOUT_SECONDS = 10.0
 """Bound on each request to the memory service."""
 
-_SUBJECT = re.compile(r"[a-z0-9][a-z0-9_-]{0,62}")
 _GENERAL_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,61}")
-
-
-def check_subject(subject: str) -> str:
-    """Return ``subject`` if it is a valid note subject, e.g. ``recursion``.
-
-    Lowercase letters, digits, ``_`` and ``-``, at most 63 characters. Subjects
-    name notes in the service's document ids, which it does not redact, so a
-    subject comes from the writer's own closed set (a bot, a topic in the
-    course's outline) and never from learner content.
-
-    :param subject: the subject.
-    :returns: the subject.
-    :rtype: str
-    :raises ValueError: if it is not valid.
-    """
-    if not _SUBJECT.fullmatch(subject):
-        msg = f"note subjects are lowercase letters, digits, _ and -, not {subject!r}"
-        raise ValueError(msg)
-    return subject
 
 
 def note_id(app: str, kind: str, subject: str | None) -> str:
     """Return the id a note is stored under: ``<app>.<kind>[.<subject>]``.
 
-    A put with the same app, kind and subject replaces the note, when its event
-    is later. None of the parts holds a ``.``, so the id splits back unambiguously.
+    A put with the same app, kind and subject replaces the note, unless its event
+    is older. None of the parts holds a ``.``, so the id splits back unambiguously.
 
     :param app: the writing app.
     :param kind: the note's kind.
@@ -113,8 +93,8 @@ class Note:
     """One stored note.
 
     A reader reconciles notes by kind, source and time: a note of the same app,
-    kind and subject replaces an older one, and notes of different kinds are all
-    evidence, with no precedence between them.
+    kind and subject replaces one with an older or equal event, and notes of
+    different kinds are all evidence, with no precedence between them.
 
     :param kind: the note's kind, from the registry.
     :param source: ``stated``, ``observed`` or ``inferred``, fixed by the kind.
@@ -189,13 +169,13 @@ class NoteStore(Protocol):
 
     Every app reads every app's notes; an app writes and deletes only its own.
     There is no update in place: ``put`` again with the same kind and subject
-    replaces a note, when the new note's event is later.
+    replaces a note, unless the new note's event is older.
     """
 
     async def put(self, note: NoteWrite) -> None:
         """Store this app's note, replacing one of the same kind and subject.
 
-        A note whose event is not later than the stored one's is dropped, so a
+        A note whose event is older than the stored one's is dropped, so a
         delayed retry cannot overwrite newer evidence.
 
         :raises MemoryFenced: while the learner's memory is being forgotten.
