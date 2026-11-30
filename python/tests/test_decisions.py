@@ -1,6 +1,7 @@
 """Decision models through ol-llm's model path: PydanticAI's decision models,
 built by ``build_model`` under the use case's policy."""
 
+import asyncio
 import json
 import threading
 import time
@@ -9,9 +10,10 @@ from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler
 from typing import Any, Literal
 
+import httpx2
 import pytest
 from conftest import serving
-from ol_llm import LLMRejected, LLMUnavailable, UseCase, complete_sync
+from ol_llm import LLMRejected, LLMUnavailable, UseCase, complete_sync, models
 from ol_llm.catalog import load_catalog, model_kind
 from ol_llm.models import build_model, classify_failure, override_models
 from ol_llm.settings import Settings, configure
@@ -147,8 +149,10 @@ def test_a_stalled_entra_token_fetch_fails_at_the_policy_timeout(
     server: Server, sleeps: list[float]
 ) -> None:
     released = threading.Event()
+    calls: list[str] = []
 
     def stalls() -> str:
+        calls.append(threading.current_thread().name)
         released.wait(5)
         return "late"
 
@@ -180,6 +184,55 @@ def test_a_stalled_entra_token_fetch_fails_at_the_policy_timeout(
     assert time.monotonic() - started < 2
     assert server.requests == []
     assert len(sleeps) == 1
+    # The retry waits on the fetch still running, so an Entra outage holds one
+    # thread per provider, and not one of the loop's default executor, which also
+    # resolves DNS.
+    assert len(calls) == 1
+    assert calls[0].startswith("ol-llm-entra-token")
+
+
+def test_a_cancelled_request_leaves_the_shared_entra_fetch_to_the_others() -> None:
+    released = threading.Event()
+    calls: list[int] = []
+
+    def slow() -> str:
+        calls.append(1)
+        released.wait(5)
+        return "token"
+
+    auth = models._TokenProviderAuth(slow)  # noqa: SLF001
+
+    async def authorize() -> str:
+        flow = auth.async_auth_flow(httpx2.Request("POST", "http://x"))
+        request = await anext(flow)
+        return request.headers["Authorization"]
+
+    async def scenario() -> str:
+        cancelled = asyncio.create_task(authorize())
+        waiting = asyncio.create_task(authorize())
+        await asyncio.sleep(0.05)
+        cancelled.cancel()
+        released.set()
+        return await waiting
+
+    assert asyncio.run(scenario()) == "Bearer token"
+    assert calls == [1]
+
+
+def test_a_forked_child_drops_the_entra_fetch_its_parent_was_running() -> None:
+    released = threading.Event()
+
+    def slow() -> str:
+        released.wait(5)
+        return "token"
+
+    auth = models._TokenProviderAuth(slow)  # noqa: SLF001
+    in_flight = auth._current_fetch()  # noqa: SLF001
+
+    models._reset_token_auths_after_fork()  # noqa: SLF001
+
+    assert auth._current_fetch() is not in_flight  # noqa: SLF001
+    released.set()
 
 
 def test_a_server_that_keeps_sending_bytes_is_cut_off_at_the_policy_timeout(

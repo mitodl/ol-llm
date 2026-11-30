@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 import threading
+import weakref
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
@@ -22,6 +23,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from concurrent.futures import Future
 from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
@@ -1149,25 +1151,71 @@ class _TokenProviderAuth(httpx2.Auth):
     An Entra token refresh is a blocking HTTP call, which on the loop would stall
     every other task it runs. The client's timeout starts only once the request
     is sent, so the fetch is bounded by the attempt's deadline
-    (``PolicyModel._bounded``). When that deadline cuts a stalled fetch off, the
-    worker thread keeps running until azure-identity's own call returns, so an
-    Entra outage holds one default-executor thread per attempt.
+    (``PolicyModel._bounded``). When that deadline cuts a stalled fetch off, its
+    thread keeps running until azure-identity's own call returns.
+
+    Requests that need a token while a fetch is running wait on that fetch, from
+    whichever loop they run on, so an Entra outage holds one thread per provider
+    however many calls and retries pile up. The fetch runs on a thread of its own,
+    not the loop's default executor, which also resolves DNS for every client.
 
     :param token_provider: returns a current token, e.g. from
         ``azure.identity.get_bearer_token_provider``.
     """
 
     def __init__(self, token_provider: Callable[[], str]) -> None:
-        """Keep the provider; each request calls it."""
+        """Keep the provider; each request calls it unless a fetch is running."""
         self._token_provider = token_provider
+        self._lock = threading.Lock()
+        self._fetch: Future[str] | None = None
+        _token_auths.add(self)
+
+    def _current_fetch(self) -> Future[str]:
+        with self._lock:
+            if self._fetch is None or self._fetch.done():
+                fetch: Future[str] = Future()
+                # Running, so one waiter's cancellation does not cancel the
+                # fetch the others wait on.
+                fetch.set_running_or_notify_cancel()
+                threading.Thread(
+                    target=self._run,
+                    args=(fetch,),
+                    name="ol-llm-entra-token",
+                    daemon=True,
+                ).start()
+                self._fetch = fetch
+            return self._fetch
+
+    def _run(self, fetch: Future[str]) -> None:
+        try:
+            fetch.set_result(self._token_provider())
+        except BaseException as exc:  # noqa: BLE001
+            fetch.set_exception(exc)
+
+    def _after_fork(self) -> None:
+        # The child has no thread to finish the fetch, and a parent thread may
+        # have held the lock at the fork.
+        self._lock = threading.Lock()
+        self._fetch = None
 
     async def async_auth_flow(
         self, request: httpx2.Request
     ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
         """Add the current token to the request."""
-        token = await asyncio.to_thread(self._token_provider)
+        token = await asyncio.wrap_future(self._current_fetch())
         request.headers["Authorization"] = f"Bearer {token}"
         yield request
+
+
+_token_auths: "weakref.WeakSet[_TokenProviderAuth]" = weakref.WeakSet()
+
+
+def _reset_token_auths_after_fork() -> None:
+    for auth in list(_token_auths):
+        auth._after_fork()  # noqa: SLF001
+
+
+register_at_fork(after_in_child=_reset_token_auths_after_fork)
 
 
 def _system_one_provider(
