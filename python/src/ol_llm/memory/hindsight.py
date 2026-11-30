@@ -125,10 +125,18 @@ def token_subject(token: str) -> str:
     Only to name the bank: the service verifies the token and refuses any bank
     that is not its subject's.
 
+    The service answers 404 for a bank that is not the caller's, as it does for one
+    nobody has written to yet, and the backend reads a 404 as an empty memory. So
+    this refuses any token the service would not take as this learner's: one it
+    treats as a service account (a ``client_id`` claim, or no ``sid``, as
+    ``KeycloakTenantExtension`` in ol-infrastructure tells them apart), or one
+    whose ``sub`` is not a Keycloak user id. A 404 for the bank named here then
+    means only that the learner has no memory yet.
+
     :param token: the exchanged learner token.
     :returns: the subject.
     :rtype: str
-    :raises MemoryUnauthenticated: if it is not a JWT or carries no ``sub``.
+    :raises MemoryUnauthenticated: if it is not a JWT, or not a learner's token.
     """
     try:
         payload = token.split(".")[1]
@@ -143,6 +151,15 @@ def token_subject(token: str) -> str:
             "the learner token carries no sub; exchange the session token with "
             "the memory audience scope"
         )
+        raise MemoryUnauthenticated(msg, operation="learner")
+    if "client_id" in claims or "sid" not in claims:
+        msg = (
+            "the learner token is a service account's; exchange the learner's "
+            "session token instead"
+        )
+        raise MemoryUnauthenticated(msg, operation="learner")
+    if not _LEARNER_ID.fullmatch(subject):
+        msg = "the learner token's sub is not a Keycloak user id"
         raise MemoryUnauthenticated(msg, operation="learner")
     return subject
 
@@ -251,7 +268,12 @@ class _Api:
         :param send: calls one generated API method with the client and the
             per-call arguments (the bearer token, the timeout, extra headers).
         :returns: what the method returns, or ``None`` for a 404 when
-            ``missing_ok``.
+            ``missing_ok``. The service answers 404 for a bank that is not the
+            caller's too, but every bank this backend names is the caller's own: a
+            learner bank comes from the token's ``sub`` (``token_subject`` refuses
+            any other token), every app may read a general bank, and the forget
+            path names the same learner in the bank and the header. So a 404 here
+            means no such bank or note.
         :raises MemoryStoreError: for any other failure.
         """
         refreshes = (False,) if isinstance(credential, str) else (False, True)
@@ -357,11 +379,18 @@ def _chunk_index(chunk_id: str | None) -> int:
     In the ``chunks`` extraction mode the deployed service runs, a note over the
     chunk size (3000 characters by default) is stored as one unit per chunk, and
     each unit's chunk id ends in ``_<chunk index>`` whatever the bank and document
-    ids hold (hindsight-api ``engine/chunk_ids.py``). A unit without one sorts
-    first.
+    ids hold (hindsight-api ``engine/chunk_ids.py``). That mode gives every unit it
+    stores a chunk, a note under the chunk size included, so a unit without a
+    chunk index was not stored from one of this library's notes (an observation,
+    were consolidation turned on), and has no place in one.
+
+    :raises _NotANote: if the chunk id carries no index.
     """
     index = (chunk_id or "").rpartition("_")[2]
-    return int(index) if index.isdigit() else 0
+    if not index.isdecimal():
+        msg = "no chunk index"
+        raise _NotANote(msg)
+    return int(index)
 
 
 def _metadata(metadata: Mapping[str, object] | None) -> dict[str, str]:

@@ -29,7 +29,7 @@ from typing import Any
 
 import pytest
 from asgiref.sync import async_to_sync
-from conftest import PRIMARY, replying, runner_loop
+from conftest import LEARNER_TOKEN_CLAIMS, PRIMARY, replying, runner_loop
 from ol_llm import (
     KeycloakClient,
     TracingConfig,
@@ -169,7 +169,7 @@ def _token_resource(url: str) -> Resource:
 
 
 def _memory_resource(url: str) -> Resource:
-    claims = base64.urlsafe_b64encode(json.dumps({"sub": "learner"}).encode())
+    claims = base64.urlsafe_b64encode(json.dumps(LEARNER_TOKEN_CLAIMS).encode())
     token = f"e30.{claims.decode().rstrip('=')}.signature"
     notes = HindsightBackend(url, app="learn-ai").learner(LearnerCredential(token))
 

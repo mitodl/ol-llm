@@ -21,7 +21,7 @@ from typing import Any, TypeVar
 
 import httpx2
 import pytest
-from conftest import record_sleeps
+from conftest import LEARNER_TOKEN_CLAIMS, record_sleeps
 from ol_llm import run_coroutine
 from ol_llm.memory import (
     ClientCredentialsTokens,
@@ -52,7 +52,7 @@ from ol_llm.tracing import KeycloakClient
 _T = TypeVar("_T")
 
 BASE = "http://hindsight.test:8888"
-LEARNER = "0b7e1c52-9a52-4c43-8f0e-6a1f3f2f9d11"
+LEARNER = LEARNER_TOKEN_CLAIMS["sub"]
 BANK = f"/v1/default/banks/u-{LEARNER}"
 
 
@@ -70,7 +70,7 @@ def jwt(claims: dict[str, object]) -> str:
     return f"{part({'alg': 'RS256'})}.{part(claims)}.signature"
 
 
-LEARNER_TOKEN = jwt({"sub": LEARNER, "azp": "ol-learn-ai-client"})
+LEARNER_TOKEN = jwt(LEARNER_TOKEN_CLAIMS)
 
 Reply = httpx2.Response | Callable[[httpx2.Request], httpx2.Response]
 
@@ -116,11 +116,15 @@ WRITTEN = "2026-11-02T08:30:00+00:00"
 def unit(
     document_id: str, text: str, tags: list[str] | None = None, **extra: object
 ) -> dict[str, object]:
-    """A stored unit as the service lists it: ``<app>.<kind>[.<subject>]``."""
+    """A stored unit as the service lists it: ``<app>.<kind>[.<subject>]``.
+
+    A note under the chunk size is one chunk, so its unit is chunk 0.
+    """
     writer, kind, *_ = document_id.split(".")
     return {
         "id": str(uuid.uuid4()),
         "document_id": document_id,
+        "chunk_id": f"u-{LEARNER}_{document_id}_0",
         "text": text,
         "tags": [f"app:{writer}", f"kind:{kind}", "source:stated"]
         if tags is None
@@ -560,6 +564,57 @@ def test_a_learner_token_without_a_subject_is_refused(token: str) -> None:
         Service().backend().learner(LearnerCredential(token))
 
 
+@pytest.mark.parametrize(
+    "claims",
+    [
+        # A client-credentials token. With the general grant the service takes
+        # it as the general principal and answers 404 for the learner bank
+        # named from its sub; without it, 401.
+        {**LEARNER_TOKEN_CLAIMS, "client_id": "catalog-indexer"},
+        {key: value for key, value in LEARNER_TOKEN_CLAIMS.items() if key != "sid"},
+        # Not a Keycloak user id, so no bank the service would give the caller.
+        {**LEARNER_TOKEN_CLAIMS, "sub": "learner-1"},
+    ],
+)
+def test_a_token_the_service_would_not_take_as_the_learners_is_refused(
+    claims: dict[str, object],
+) -> None:
+    service = Service()
+    with pytest.raises(MemoryUnauthenticated) as raised:
+        service.backend().learner(LearnerCredential(jwt(claims)))
+    assert raised.value.operation == "learner"
+    assert service.requests == []
+
+
+def test_a_refusal_of_another_apps_document_id_raises_forbidden() -> None:
+    # The backend's app is mit-learn, but the service maps the token's client to
+    # learn-ai, so every document id it sends is another app's. The deployed
+    # service's validator refuses the retain, and Hindsight's write tag scope the
+    # delete of an existing document, with a 403 (scripted here; the service's
+    # own suite tests the refusal).
+    forbidden = httpx2.Response(403, json={"detail": "not yours"})
+    service = (
+        Service()
+        .on("POST", f"{BANK}/memories", forbidden)
+        .on("DELETE", f"{BANK}/documents/mit-learn.pace", forbidden)
+    )
+    notes = learner_notes(service, app="mit-learn")
+
+    with pytest.raises(MemoryForbidden) as put:
+        run(notes.put(write()))
+    # missing_ok passes a 404 only, so a refused delete is not taken as done.
+    with pytest.raises(MemoryForbidden) as delete:
+        run(notes.delete("pace"))
+
+    assert (put.value.operation, delete.value.operation) == ("put", "delete")
+    [retain, _] = service.requests
+    assert json.loads(retain.content)["items"][0]["document_id"] == "mit-learn.pace"
+    assert service.seen() == [
+        ("POST", f"{BANK}/memories"),
+        ("DELETE", f"{BANK}/documents/mit-learn.pace"),
+    ]
+
+
 def test_a_service_token_is_refreshed_once_after_a_401() -> None:
     general = "/v1/default/banks/g-courses"
     service = Service().on(
@@ -614,6 +669,9 @@ def test_service_calls_need_tokens() -> None:
             tags=["app:learn-ai", "kind:pace", "source:guessed"],
         ),
         unit("learn-ai.pace.a.b", "secret text"),
+        # Not stored from a chunk, so it has no place in a note.
+        unit("learn-ai.pace", "secret text", chunk_id=None),
+        unit("learn-ai.pace", "secret text", chunk_id="u-x_learn-ai.pace_x"),
         {"id": "observation-1", "text": "secret text", "tags": None},
     ],
 )
@@ -621,9 +679,16 @@ def test_a_unit_no_app_wrote_is_skipped_and_logged_without_its_text(
     stray: dict[str, object], caplog: pytest.LogCaptureFixture
 ) -> None:
     kept = unit("mit-learn.goal", "A certificate.")
+
+    def listing(request: httpx2.Request) -> httpx2.Response:
+        wanted = request.url.params.get("document_id")
+        return page(
+            *[u for u in (stray, kept) if wanted in {None, u.get("document_id")}]
+        )
+
     service = (
         Service()
-        .on("GET", f"{BANK}/memories/list", page(stray, kept))
+        .on("GET", f"{BANK}/memories/list", listing)
         .on(
             "POST",
             f"{BANK}/memories/recall",
