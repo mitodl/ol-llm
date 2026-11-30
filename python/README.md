@@ -1004,10 +1004,11 @@ ol-llm = "0d"
 ## Installing in edxapp
 
 edxapp installs with pip under edx-platform's own pins, so neither the slimming list nor the
-overrides above apply there. edx-platform master pins `importlib-metadata==10.1.0`, and every
-litellm from 1.95.0 on requires `importlib-metadata<9`, so pip resolves litellm 1.80.17, which
-has known advisories (e.g. GHSA-g5ff-637f-6q2m, fixed in 1.95.0). Checked 2026-11-12 against
-edx-platform master `requirements/edx/base.txt` on Python 3.12.
+overrides above apply there. edx-platform master pins importlib-metadata 10 (`10.2.0` on
+2026-11-30), and current litellm releases require `importlib-metadata<9` (checked 1.94.0
+through 1.110.2), so pip falls back to an old litellm: 1.80.17 when resolved against
+edx-platform master on 2026-11-12 (Python 3.12), which has known advisories (e.g.
+GHSA-g5ff-637f-6q2m, fixed in 1.95.0).
 
 We accept that exposure (decided 2026-11-30). ol-llm never imports litellm; opik imports it only
 in its litellm and crewai integrations and inside its evaluation metrics. With ol-llm installed
