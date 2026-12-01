@@ -35,6 +35,7 @@ thread in the child.
 
 import os
 import threading
+import weakref
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -433,6 +434,13 @@ class ContentGate(SpanProcessor):
         self._destination = destination
         self._lock = threading.Lock()
         self._gated: set[int] = set()
+        _gates.add(self)
+
+    def _after_fork(self) -> None:
+        # A lock another thread held at the fork stays held in the child, and
+        # the parent's open spans never end here.
+        self._lock = threading.Lock()
+        self._gated = set()
 
     def on_start(self, span: Span, parent_context: Context | None = None) -> None:
         """Note whether the span starts inside a call that keeps content out."""
@@ -505,9 +513,14 @@ def reset() -> None:
         _tracing = None
 
 
+_gates: "weakref.WeakSet[ContentGate]" = weakref.WeakSet()
+
+
 def _after_fork_in_child() -> None:
     global _lock  # noqa: PLW0603
     _lock = threading.RLock()
+    for gate in list(_gates):
+        gate._after_fork()  # noqa: SLF001
 
 
 register_at_fork(after_in_child=_after_fork_in_child)

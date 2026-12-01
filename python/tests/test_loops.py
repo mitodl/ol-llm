@@ -60,7 +60,11 @@ from ol_llm.policy import resolve_policy
 from ol_llm.settings import GatewayRoute, Settings, configure
 from ol_llm.testing import override_models
 from ol_llm.trace_destinations.opik_destination import OTLP_TRACES_PATH
-from ol_llm.tracing import KeycloakTokens
+from ol_llm.tracing import ContentGate, KeycloakTokens
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
+    InMemorySpanExporter,
+)
 from pydantic import BaseModel, Field
 from pydantic_ai.models import Model
 
@@ -439,6 +443,9 @@ def test_a_worker_threads_loop_still_wakes_after_a_child_collects_garbage() -> N
         worker.submit(close_thread_loop).result()
 
 
+CONTENT_GATE = ContentGate(SimpleSpanProcessor(InMemorySpanExporter()))
+
+
 @pytest.mark.parametrize(
     ("module", "name"),
     [
@@ -448,13 +455,14 @@ def test_a_worker_threads_loop_still_wakes_after_a_child_collects_garbage() -> N
         (prompts, "_inflight_lock"),
         (prompt_registry, "_lock"),
         (tracing, "_lock"),
+        (CONTENT_GATE, "_lock"),
         (models._shared_models, "_lock"),  # noqa: SLF001
         (embeddings._shared_embedders, "_lock"),  # noqa: SLF001
         (check_chat_model.cache, "_lock"),
     ],
 )
 def test_a_lock_another_thread_holds_at_the_fork_is_free_in_the_child(
-    module: ModuleType | UseCaseCache[Any, Any], name: str
+    module: ModuleType | UseCaseCache[Any, Any] | ContentGate, name: str
 ) -> None:
     holding, release = threading.Event(), threading.Event()
 

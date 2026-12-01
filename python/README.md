@@ -833,9 +833,11 @@ A call that derives a note from a learner's work (e.g. a performance observation
 graded answer) has the problem and the answer in its input, which the content rule keeps
 out of memory. Declare its use case with `trace_content=False`, so its traces carry no
 prompt, completion, input, output or error message while the process's other calls keep
-theirs. Every span started inside the call loses its content too, including those of
-`embed`, `complete`, memory operations, and agents built for other use cases. Two
-things it does not cover: a parent agent that calls the derivation as a tool records
+theirs. Every span ol-llm records inside the call loses its content too, including
+those of `embed`, `complete`, memory operations, and agents built for other use cases.
+What it does not cover: spans the app records itself (`@opik.track`, its own
+OpenTelemetry instrumentation); work handed to another thread without
+`contextvars.copy_context().run`, which leaves the call; a parent agent that calls the derivation as a tool records
 the tool's arguments and result under its own setting, and a note written after the
 call returns (e.g. `notes.put(..., result.output, ...)`) is traced under
 `OL_LLM_TRACE_CONTENT`.

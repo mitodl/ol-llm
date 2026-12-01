@@ -119,9 +119,11 @@ def _element(note: Note) -> str:
 
 _LESS_THAN: tuple[int, ...] = (
     *(0xFF1C, 0xFE64, 0x02C2, 0x2039, 0x3008, 0x27E8, 0x2329, 0x276C, 0x276E),
+    *(0x1438, 0x2770, 0x29FC, 0x300A),
 )
 _GREATER_THAN: tuple[int, ...] = (
     *(0xFF1E, 0xFE65, 0x02C3, 0x203A, 0x3009, 0x27E9, 0x232A, 0x276D, 0x276F),
+    *(0x1433, 0x2771, 0x29FD, 0x300B),
 )
 _BRACKET_LOOKALIKES = dict.fromkeys(_LESS_THAN, "<") | dict.fromkeys(_GREATER_THAN, ">")
 """Characters a model may read as ``<`` or ``>``, e.g. fullwidth or CJK angle
@@ -137,6 +139,10 @@ _HIDDEN = frozenset(
         0x200B,  # zero-width space
         0x2060,  # word joiner
         0xFEFF,  # zero-width no-break space
+        0x00AD,  # soft hyphen
+        0x034F,  # combining grapheme joiner
+        0x180E,  # Mongolian vowel separator
+        *range(0x2061, 0x2065),  # invisible math operators
         *range(0xE0000, 0xE0080),  # tag characters
     ]
 )

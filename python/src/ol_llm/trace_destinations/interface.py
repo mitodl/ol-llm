@@ -85,6 +85,17 @@ def copy_span(
     )
 
 
+_NOT_CONTENT = frozenset(
+    {
+        attrs.PYDANTIC_AI_INPUTS_COUNT,
+        attrs.PYDANTIC_AI_INPUT_TYPE,
+        attrs.PYDANTIC_AI_EMBEDDING_SETTINGS,
+    }
+)
+"""PydanticAI's embedding attributes outside ``ol.``/``gen_ai.`` that carry no
+content, which the Opik destination maps to metadata."""
+
+
 def strip_content(
     span: ReadableSpan, *, keep: Callable[[str], bool] = lambda _name: True
 ) -> ReadableSpan:
@@ -92,7 +103,8 @@ def strip_content(
 
     Keeps the ``ol.*`` and ``gen_ai.*`` attributes that are not content
     (``trace_attributes.CONTENT`` and the ``gen_ai`` prompt and completion
-    prefixes) and drops every other attribute, since an instrumentation library's
+    prefixes), and PydanticAI's embedding count, input type and settings, and
+    drops every other attribute, since an instrumentation library's
     own attributes, e.g. PydanticAI's embedding ``embeddings`` or an agent run's
     ``final_result``, may carry content. Of the events it keeps only the
     exception's type, and of the status only its code.
@@ -106,7 +118,7 @@ def strip_content(
     attributes = {
         name: value
         for name, value in (span.attributes or {}).items()
-        if name.startswith((attrs.OL_PREFIX, "gen_ai."))
+        if (name.startswith((attrs.OL_PREFIX, "gen_ai.")) or name in _NOT_CONTENT)
         and name not in attrs.CONTENT
         and not name.startswith(attrs.GEN_AI_CONTENT_PREFIXES)
         and keep(name)

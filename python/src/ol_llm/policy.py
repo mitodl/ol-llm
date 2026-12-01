@@ -94,11 +94,15 @@ class UseCase:
         traces even when ``OL_LLM_TRACE_CONTENT`` is on, e.g. for a call whose
         input holds a learner's answer to a graded problem (library spec §5.4
         item 4). The spans keep their attribution, model, usage and error types.
-        Every span started inside the call loses its content too, including
-        those of library calls, memory operations, and embedders or agents built
-        for other use cases. A parent agent that calls this one as a tool records
-        the tool's arguments and result under its own setting, and a note
-        written after the call returns is traced under ``OL_LLM_TRACE_CONTENT``.
+        Every span ol-llm's tracer providers record inside the call loses its
+        content too, including those of library calls, memory operations, and
+        embedders or agents built for other use cases. Spans the app records
+        itself (``@opik.track``, its own OpenTelemetry instrumentation) keep
+        theirs, and so does work handed to another thread without
+        ``contextvars.copy_context().run``, which leaves the call. A parent
+        agent that calls this one as a tool records the tool's arguments and
+        result under its own setting, and a note written after the call returns
+        is traced under ``OL_LLM_TRACE_CONTENT``.
         ``True`` follows
         ``OL_LLM_TRACE_CONTENT``; it cannot turn content on.
     """
