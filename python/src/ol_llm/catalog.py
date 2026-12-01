@@ -42,9 +42,15 @@ from pydantic import (
 from ol_llm.loops import register_at_fork
 from ol_llm.policy import UseCase
 
-ModelKind = Literal["chat", "embedding"]
+ModelKind = Literal["chat", "embedding", "decision"]
 ModelStatus = Literal["allowed", "deprecated", "retired"]
 Route = Literal["direct", "gateway"]
+
+DECISION_PROVIDERS = frozenset(
+    {"azure-decision", "typesafe", "system-one", "openai-decisions", "google-decisions"}
+)
+"""Providers of decision models: an agent on one answers its output type's fields
+as typed questions, with probabilities, rather than generating text."""
 
 TOKENS_PER_MTOK = 1_000_000
 
@@ -101,7 +107,7 @@ class CatalogEntry(BaseModel):
         route, a price that is not a quoted decimal, a deprecated entry with no
         ``retires_on``, ``route_falls_back`` on a direct route, only one of the two
         Opik names, a negative price, an embedding entry without a positive
-        ``dimensions``, or a chat entry with one.
+        ``dimensions``, or another kind of entry with one.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid", strict=True)
@@ -152,7 +158,7 @@ class CatalogEntry(BaseModel):
         if self.kind == "embedding" and (self.dimensions or 0) <= 0:
             msg = "an embedding entry needs a positive dimensions"
             raise ValueError(msg)
-        if self.kind == "chat" and self.dimensions is not None:
+        if self.kind != "embedding" and self.dimensions is not None:
             msg = "only an embedding entry has dimensions"
             raise ValueError(msg)
         return self
@@ -249,21 +255,47 @@ def load_catalog() -> Catalog:
     return Catalog.from_toml(text)
 
 
-def catalog_entries(use_case: UseCase, *, kind: ModelKind) -> list[CatalogEntry | None]:
+def model_kind(model_id: str) -> Literal["chat", "decision"]:
+    """Return whether an agent's model id names a chat or a decision model.
+
+    :param model_id: a ``provider:model`` id.
+    :returns: ``decision`` for a ``DECISION_PROVIDERS`` provider, else ``chat``.
+    :rtype: Literal["chat", "decision"]
+    """
+    provider = model_id.partition(":")[0]
+    return "decision" if provider in DECISION_PROVIDERS else "chat"
+
+
+def catalog_entries(
+    use_case: UseCase, *, kind: ModelKind | None
+) -> list[CatalogEntry | None]:
     """Look up every model the use case names; retired models and other kinds raise.
 
     The catalog is not an allowlist: an id it does not list builds, with a warning
     and no entry, and a deprecated one builds with a warning.
 
     :param use_case: the call site.
-    :param kind: the kind of model the caller builds.
+    :param kind: the kind of model the caller builds, or ``None`` for an agent's
+        models, a chat or decision model by the primary's provider
+        (``model_kind``). Every fallback is the primary's kind: a chat model
+        answers in text and a decision model in probabilities, so neither stands
+        in for the other.
     :returns: the entries, in the order of ``use_case.model_ids``, with ``None``
         for an id the catalog does not list.
     :rtype: list[CatalogEntry | None]
     :raises ValueError: on a model id not in ``provider:model`` form, that is
-        retired, or that the catalog lists as another kind, or fallbacks behind a
-        route that falls back on its own.
+        retired, or that the catalog lists as another kind, fallbacks of another
+        kind than the primary, or fallbacks behind a route that falls back on its
+        own.
     """
+    if kind is None:
+        kind = model_kind(use_case.model)
+        if other := [m for m in use_case.fallback_models if model_kind(m) != kind]:
+            msg = (
+                f"Use case {use_case.name!r} names {kind} model {use_case.model!r} "
+                f"with fallbacks of another kind: {', '.join(other)}"
+            )
+            raise ValueError(msg)
     catalog = load_catalog()
     entries = [
         catalog.buildable(model_id, kind=kind) for model_id in use_case.model_ids

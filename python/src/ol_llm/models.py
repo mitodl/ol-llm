@@ -12,6 +12,7 @@ import logging
 import os
 import sys
 import threading
+import weakref
 from collections.abc import (
     AsyncGenerator,
     Awaitable,
@@ -22,6 +23,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from concurrent.futures import Future
 from contextlib import (
     AbstractAsyncContextManager,
     AsyncExitStack,
@@ -32,10 +34,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 from types import TracebackType
-from typing import Any, NoReturn, Self, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, NoReturn, Self, TypeVar, cast, overload
 
 import anyio
-import httpx
 import httpx2
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.capabilities import (
@@ -70,6 +71,7 @@ from pydantic_ai.models import (
     _continuation,
     infer_model,
 )
+from pydantic_ai.models.decision import DecisionHandOff, DecisionModel
 from pydantic_ai.models.fallback import FallbackModel
 from pydantic_ai.models.instrumented import InstrumentationSettings
 from pydantic_ai.models.wrapper import WrapperModel
@@ -81,10 +83,12 @@ from pydantic_ai.usage import RequestUsage, UsageLimits
 
 from ol_llm.attribution import USE_CASE_HEADER, Attribution
 from ol_llm.catalog import (
+    DECISION_PROVIDERS,
     CatalogEntry,
     UseCaseCache,
     catalog_entries,
     is_cataloged,
+    model_kind,
     status_tags,
 )
 from ol_llm.errors import (
@@ -101,11 +105,17 @@ from ol_llm.policy import CallPolicy, Profile, UseCase, resolve_policy
 from ol_llm.retries import (
     RATE_LIMITED_STATUS,
     RETRYABLE_STATUSES,
+    TRANSPORT_ERRORS,
     UNAVAILABLE_TRANSPORT_ERRORS,
     RetryBudget,
+    delay_or_raise,
+    retry_attempts,
 )
 from ol_llm.settings import GatewayRoute, Settings, get_settings
 from ol_llm.tracing import include_content, tracer_provider
+
+if TYPE_CHECKING:
+    from pydantic_ai.providers.system_one import SystemOneProvider
 
 OutputT = TypeVar("OutputT")
 _T = TypeVar("_T")
@@ -130,13 +140,18 @@ BEDROCK_MODEL_ERROR_CODE = "ModelErrorException"
 
 FALLBACK_ON = (LLMRateLimited, LLMUnavailable)
 
-# Google and Mistral raise UNAVAILABLE_TRANSPORT_ERRORS raw from httpx2 rather than
-# as ModelAPIError (spec §6.1); any other transport error is permanent (a bad URL
-# scheme, a proxy failure) and is not retried.
-_TRANSPORT_ERRORS: tuple[type[Exception], ...] = (
-    httpx.TransportError,
-    httpx2.TransportError,
-)
+
+def _fallback_on(model_id: str) -> tuple[type[Exception], ...]:
+    """Return what a chain with this primary falls back on.
+
+    A chain of decision models (the catalog refuses a chat fallback for one) also
+    falls back on a hand-off: the next decision model may be sure where this one
+    was not.
+    """
+    if model_kind(model_id) == "decision":
+        return (*FALLBACK_ON, DecisionHandOff)
+    return FALLBACK_ON
+
 
 _OPENAI_PROVIDERS = frozenset({"openai", "openai-chat", "openai-responses"})
 _AZURE_PROVIDERS = frozenset({"azure", "azure-responses"})
@@ -151,8 +166,16 @@ SUPPORTED_PROVIDERS = frozenset(
         "google-cloud",
         "mistral",
         "together",
+        *DECISION_PROVIDERS,
     }
 )
+
+# Decision models on System One servers ol-llm knows the address of.
+_SYSTEM_ONE_SERVERS = frozenset({"azure-decision", "typesafe"})
+TYPESAFE_BASE_URL = "https://api.typesafe.ai"
+AZURE_DECISION_PATH = "/providers/microsoft"
+"""Appended to an Azure Foundry account's endpoint; ``SystemOneProvider`` adds
+``/v1/systemone``."""
 
 # Tests may replace the provider models build_model creates; see ol_llm.testing.
 _model_override: ContextVar[Model | Mapping[str, Model] | None] = ContextVar(
@@ -243,9 +266,12 @@ def classify_failure(  # noqa: PLR0911
 
     The table is closed: every ``ModelAPIError``, every ``httpx`` or ``httpx2``
     transport error, and every botocore transport error maps to a class, so
-    nothing a provider raises is unclassified. An exception group, which
-    Bedrock's Titan embedding model raises for its concurrent per-text requests,
-    maps to its first error that is not retryable, else its first error.
+    nothing a provider raises is unclassified. The one exception is a decision
+    model handing a step off (``DecisionHandOff``): that is an answer, not a
+    failure, so it returns ``None``: it is not retried, and goes to the next
+    decision model in a chain or else reaches the caller as itself. An exception
+    group, which Bedrock's Titan embedding model raises for its concurrent per-text
+    requests, maps to its first error that is not retryable, else its first error.
 
     :param exc: what the request raised.
     :param use_case: the use case name, for the error.
@@ -257,6 +283,11 @@ def classify_failure(  # noqa: PLR0911
     if isinstance(exc, BaseExceptionGroup):
         return _classify_group(exc, use_case=use_case, model=model)
     message = str(exc)
+    # A decision model handing a step off (UnsureRoute, UnfillableRoute) is an
+    # answer, not an outage, so it is not retried (_fallback_on lets a chain of
+    # decision models hand it on).
+    if isinstance(exc, DecisionHandOff):
+        return None
     if isinstance(exc, ModelHTTPError):
         if exc.status_code == RATE_LIMITED_STATUS:
             return LLMRateLimited(
@@ -280,7 +311,7 @@ def classify_failure(  # noqa: PLR0911
     )
     if isinstance(exc, unavailable):
         return LLMUnavailable(message, use_case=use_case, model=model)
-    if isinstance(exc, _TRANSPORT_ERRORS):
+    if isinstance(exc, TRANSPORT_ERRORS):
         return LLMRejected(message, use_case=use_case, model=model, status_code=None)
     return None
 
@@ -378,28 +409,21 @@ async def retrying(
         with the provider's exception as ``__cause__``. Anything that is not a
         model request failure is re-raised unchanged.
     """
-    budget = RetryBudget(policy, profile)
-    while True:
-        try:
-            return await attempt()
-        except Exception as exc:  # noqa: BLE001
-            delay = _retry_delay(exc, budget, use_case=use_case, model=model)
-        await _sleep(delay)
+    return await retry_attempts(
+        attempt,
+        budget=RetryBudget(policy, profile),
+        delay=partial(_retry_delay, use_case=use_case, model=model),
+        sleep=_sleep,
+    )
 
 
 def _retry_delay(
     exc: Exception, budget: RetryBudget, *, use_case: str, model: str
 ) -> float:
-    """Return the wait before the next attempt, or raise what the caller sees.
-
-    Callers catch ``Exception`` and hand it here; anything not classified is
-    re-raised unchanged.
-    """
-    if (error := classify_failure(exc, use_case=use_case, model=model)) is None:
-        raise exc
-    if (delay := budget.next_delay(error)) is None:
-        raise error from exc
-    return delay
+    """Return the wait before the next attempt, or raise what the caller sees."""
+    return delay_or_raise(
+        exc, budget, partial(classify_failure, use_case=use_case, model=model)
+    )
 
 
 _METADATA_KEY = "ol_llm"
@@ -645,6 +669,27 @@ class PolicyModel(WrapperModel):
             model=self.catalog_id,
         )
 
+    async def _bounded(self, attempt: Awaitable[_T]) -> _T:
+        """Run one attempt of a decision model under the policy timeout as a whole.
+
+        The HTTP client's timeout bounds each read, so a server that keeps sending
+        bytes would keep the attempt open. A decision answer arrives in one piece,
+        so the whole attempt, an Entra token fetch included, gets one deadline, and
+        running past it is a read timeout: an outage, retried and failed over. A
+        chat response can legitimately stream for longer, so it is not bounded.
+        """
+        if not isinstance(self.wrapped, DecisionModel):
+            return await attempt
+        deadline = asyncio.timeout(self.policy.timeout_seconds)
+        try:
+            async with deadline:
+                return await attempt
+        except TimeoutError as exc:
+            if not deadline.expired():
+                raise
+            msg = f"No answer within {self.policy.timeout_seconds}s"
+            raise httpx2.ReadTimeout(msg) from exc
+
     async def request(
         self,
         messages: list[ModelMessage],
@@ -655,7 +700,9 @@ class PolicyModel(WrapperModel):
         settings = self._with_timeout(model_settings)
         provider = self._loop_model()
         response = await self._retrying(
-            lambda: provider.request(messages, settings, model_request_parameters)
+            lambda: self._bounded(
+                provider.request(messages, settings, model_request_parameters)
+            )
         )
         _stamp_answered_by(response, self.catalog_id)
         return response
@@ -677,7 +724,8 @@ class PolicyModel(WrapperModel):
                 messages, settings, model_request_parameters, run_context
             )
             try:
-                stream = await stream_cm.__aenter__()
+                # A decision model makes its whole request as the stream opens.
+                stream = await self._bounded(stream_cm.__aenter__())
             except Exception as exc:  # noqa: BLE001
                 await _sleep(self._retry_delay(exc, budget))
                 continue
@@ -725,9 +773,10 @@ class PolicyFallbackModel(FallbackModel):
     """A fallback chain of ``PolicyModel``s that raises the primary's error.
 
     Each model in the chain spends its own retries before the next is tried, and
-    only rate limits and outages fall back (spec §6.4). When every model fails the
-    caller gets the primary's error (on a retry, that of the model the retry starts
-    at), with the whole group as ``__cause__``.
+    only rate limits and outages fall back (spec §6.4), plus hand-offs in a chain of
+    decision models. When every model fails the caller gets the primary's error (on
+    a retry, that of the model the retry starts at), with the whole group as
+    ``__cause__``, or in a decision chain the last hand-off if any model gave one.
 
     A request that asks the model to retry its last response (invalid output, or a
     tool's ``ModelRetry``) starts at the model that gave that response, so the retry
@@ -888,7 +937,8 @@ class _ChainTail(FallbackModel):
         :param chain: the whole chain.
         :param start: the index of the member the request starts at.
         """
-        super().__init__(*chain.models[start:], fallback_on=FALLBACK_ON)
+        primary = cast("PolicyModel", chain.models[0]).catalog_id
+        super().__init__(*chain.models[start:], fallback_on=_fallback_on(primary))
         self.chain_name = chain.model_name
 
     @property
@@ -913,7 +963,7 @@ async def _exit_with(
 
 def _primary_error(
     group: FallbackExceptionGroup, chain: FallbackModel
-) -> LLMError | None:
+) -> Exception | None:
     """Return a copy of the chain's first member's error, to raise for the group.
 
     The first member is the primary, or on a retry the member that gave the response
@@ -925,7 +975,13 @@ def _primary_error(
     so the agent does not cancel it again. The copy carries that mark, since it is
     what the agent sees in place of the group. PydanticAI has no public way to read
     the mark, so this reads its attribute name from ``_continuation``.
+
+    In a chain of decision models where any member handed the step off, the last
+    hand-off is returned as it was raised instead: it is an answer, which tells the
+    caller more than another member's outage.
     """
+    if hand_offs := [e for e in group.exceptions if isinstance(e, DecisionHandOff)]:
+        return hand_offs[-1]
     first = cast("PolicyModel", chain.models[0]).catalog_id
     errors = [
         exc
@@ -1042,19 +1098,28 @@ def _google_provider(provider: str, policy: CallPolicy) -> Provider[Any]:
         _raise_missing_extra("google", exc)
     # The SDK retries only when given a retry config, and none is passed. The
     # provider reads the request timeout from the client's read timeout.
-    new_client = partial(httpx2.AsyncClient, timeout=policy.timeout_seconds)
-    http_client = new_client()
-    google: Provider[Any] = (
-        GoogleCloudProvider(http_client=http_client)
-        if provider == "google-cloud"
-        else GoogleProvider(http_client=http_client)
+    build = GoogleCloudProvider if provider == "google-cloud" else GoogleProvider
+    return _owning_client(
+        lambda client: build(http_client=client),
+        partial(httpx2.AsyncClient, timeout=policy.timeout_seconds),
     )
-    # A provider leaves a client it was given open. Give it this one as if it had
-    # made it, so exiting the provider closes it and entering again makes a new
-    # one, as without a client.
-    google._own_http_client = http_client  # noqa: SLF001
-    google._http_client_factory = new_client  # noqa: SLF001
-    return google
+
+
+def _owning_client(
+    build: Callable[[httpx2.AsyncClient], Provider[Any]],
+    new_client: Callable[[], httpx2.AsyncClient],
+) -> Provider[Any]:
+    """Build a provider on a client of ours that the provider treats as its own.
+
+    A provider leaves a client it was given open. This gives it one as if it had
+    made it, so exiting the provider closes it and entering again makes a new one
+    with ``new_client``, as without a client.
+    """
+    http_client = new_client()
+    provider = build(http_client)
+    provider._own_http_client = http_client  # noqa: SLF001
+    provider._http_client_factory = new_client  # noqa: SLF001
+    return provider
 
 
 def _mistral_provider() -> Provider[Any]:
@@ -1080,7 +1145,135 @@ def _together_provider(settings: Settings) -> Provider[Any]:
     return provider
 
 
-def provider_factory(
+class _TokenProviderAuth(httpx2.Auth):
+    """Sends a bearer token from a synchronous provider, fetched off the event loop.
+
+    An Entra token refresh is a blocking HTTP call, which on the loop would stall
+    every other task it runs. The client's timeout starts only once the request
+    is sent, so the fetch is bounded by the attempt's deadline
+    (``PolicyModel._bounded``). When that deadline cuts a stalled fetch off, its
+    thread keeps running until azure-identity's own call returns.
+
+    Requests that need a token while a fetch is running wait on that fetch, from
+    whichever loop they run on, so an Entra outage holds one thread per provider
+    however many calls and retries pile up. The fetch runs on a thread of its own,
+    not the loop's default executor, which also resolves DNS for every client.
+
+    :param token_provider: returns a current token, e.g. from
+        ``azure.identity.get_bearer_token_provider``.
+    """
+
+    def __init__(self, token_provider: Callable[[], str]) -> None:
+        """Keep the provider; each request calls it unless a fetch is running."""
+        self._token_provider = token_provider
+        self._lock = threading.Lock()
+        self._fetch: Future[str] | None = None
+        _token_auths.add(self)
+
+    def _current_fetch(self) -> Future[str]:
+        with self._lock:
+            if self._fetch is None or self._fetch.done():
+                fetch: Future[str] = Future()
+                # Running, so one waiter's cancellation does not cancel the
+                # fetch the others wait on.
+                fetch.set_running_or_notify_cancel()
+                threading.Thread(
+                    target=self._run,
+                    args=(fetch,),
+                    name="ol-llm-entra-token",
+                    daemon=True,
+                ).start()
+                self._fetch = fetch
+            return self._fetch
+
+    def _run(self, fetch: Future[str]) -> None:
+        try:
+            fetch.set_result(self._token_provider())
+        except BaseException as exc:  # noqa: BLE001
+            fetch.set_exception(exc)
+
+    def _after_fork(self) -> None:
+        # The child has no thread to finish the fetch, and a parent thread may
+        # have held the lock at the fork.
+        self._lock = threading.Lock()
+        self._fetch = None
+
+    async def async_auth_flow(
+        self, request: httpx2.Request
+    ) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+        """Add the current token to the request."""
+        token = await asyncio.wrap_future(self._current_fetch())
+        request.headers["Authorization"] = f"Bearer {token}"
+        yield request
+
+
+_token_auths: "weakref.WeakSet[_TokenProviderAuth]" = weakref.WeakSet()
+
+
+def _reset_token_auths_after_fork() -> None:
+    for auth in list(_token_auths):
+        auth._after_fork()  # noqa: SLF001
+
+
+register_at_fork(after_in_child=_reset_token_auths_after_fork)
+
+
+def _system_one_provider(
+    base_url: str,
+    policy: CallPolicy,
+    *,
+    api_key: str | None = None,
+    auth: httpx2.Auth | None = None,
+) -> Provider[Any]:
+    from pydantic_ai.providers.system_one import SystemOneProvider  # noqa: PLC0415
+
+    # The client carries the policy timeout and, for Azure, the token on each
+    # request.
+    return _owning_client(
+        lambda client: SystemOneProvider(
+            base_url=base_url, api_key=api_key, http_client=client
+        ),
+        partial(httpx2.AsyncClient, timeout=policy.timeout_seconds, auth=auth),
+    )
+
+
+def _decision_provider(
+    provider: str, use_case: UseCase, policy: CallPolicy, settings: Settings
+) -> Provider[Any]:
+    """Build the provider for a ``DECISION_PROVIDERS`` model.
+
+    :raises ValueError: when the server's URL or credential is not configured.
+    :raises KeyError: for ``typesafe:`` with no key in the settings or
+        ``TYPESAFE_API_KEY``.
+    """
+    if provider == "openai-decisions":
+        return _openai_provider(settings.gateway_routes.get("openai"), use_case, policy)
+    if provider == "google-decisions":
+        return _google_provider("google", policy)
+    if provider == "typesafe":
+        key = settings.typesafe_api_key or os.environ["TYPESAFE_API_KEY"]
+        return _system_one_provider(TYPESAFE_BASE_URL, policy, api_key=key)
+    if provider == "system-one":
+        if not settings.systemone_base_url:
+            msg = "system-one: models need Settings.systemone_base_url"
+            raise ValueError(msg)
+        return _system_one_provider(
+            settings.systemone_base_url, policy, api_key=settings.systemone_api_key
+        )
+    if not settings.azure_decision_endpoint:
+        msg = "azure-decision: models need Settings.azure_decision_endpoint"
+        raise ValueError(msg)
+    if settings.azure_ad_token_provider is None:
+        msg = "azure-decision: models need Settings.azure_ad_token_provider"
+        raise ValueError(msg)
+    return _system_one_provider(
+        settings.azure_decision_endpoint.rstrip("/") + AZURE_DECISION_PATH,
+        policy,
+        auth=_TokenProviderAuth(settings.azure_ad_token_provider),
+    )
+
+
+def provider_factory(  # noqa: C901
     use_case: UseCase, policy: CallPolicy, settings: Settings
 ) -> Callable[[str], Provider[Any]]:
     """Return the factory that builds each provider with its SDK's retries off.
@@ -1123,6 +1316,8 @@ def provider_factory(
             return _mistral_provider()
         if provider == "together":
             return _together_provider(settings)
+        if provider in DECISION_PROVIDERS:
+            return _decision_provider(provider, use_case, policy, settings)
         msg = (
             f"ol-llm does not build {provider!r} models; "
             f"supported providers are {sorted(SUPPORTED_PROVIDERS)}"
@@ -1141,6 +1336,23 @@ def _provider_model(
         return override if isinstance(override, Model) else override[model_id]
     if factory is None:  # pragma: no cover - set whenever override is None
         raise AssertionError
+    return _infer(model_id, factory)
+
+
+def _infer(model_id: str, factory: Callable[[str], Provider[Any]]) -> Model:
+    """Build a provider model, as ``infer_model`` does for every other prefix.
+
+    ``azure-decision:`` and ``typesafe:`` models are System One models on servers
+    ol-llm knows, which ``infer_model`` has no prefix for. PydanticAI's own
+    ``TypeSafeModel`` needs TypeSafe's SDK, while TypeSafe's API is System One.
+    """
+    provider, _, name = model_id.partition(":")
+    if provider in _SYSTEM_ONE_SERVERS:
+        from pydantic_ai.models.system_one import SystemOneModel  # noqa: PLC0415
+
+        return SystemOneModel(
+            name, provider=cast("SystemOneProvider", factory(provider))
+        )
     return infer_model(model_id, provider_factory=factory)
 
 
@@ -1155,11 +1367,13 @@ def build_model(use_case: UseCase, *, settings: Settings | None = None) -> Model
         when the use case declares fallbacks.
     :rtype: Model
     :raises ValueError: on a model id not in ``provider:model`` form or that the
-        catalog lists as retired or as an embedding model, fallbacks behind a
-        route that falls back on its own, a provider the library does not build,
-        or an environment policy value that does not parse.
+        catalog lists as retired or as another kind than its provider builds
+        (e.g. an embedding model, or a decision model under a chat provider),
+        fallbacks of another kind than the primary, fallbacks behind a route
+        that falls back on its own, a provider the library does not build, or an
+        environment policy value that does not parse.
     """
-    entries = catalog_entries(use_case, kind="chat")
+    entries = catalog_entries(use_case, kind=None)
     policy = resolve_policy(use_case)
     override = _model_override.get()
     factory = (
@@ -1175,15 +1389,13 @@ def build_model(use_case: UseCase, *, settings: Settings | None = None) -> Model
             catalog_entry=entry,
             policy=policy,
             # An override's models are the test's own and are not rebuilt.
-            build=None
-            if factory is None
-            else partial(infer_model, model_id, provider_factory=factory),
+            build=None if factory is None else partial(_infer, model_id, factory),
         )
         for model_id, entry in zip(use_case.model_ids, entries, strict=True)
     ]
     if len(models) == 1:
         return models[0]
-    return PolicyFallbackModel(*models, fallback_on=FALLBACK_ON)
+    return PolicyFallbackModel(*models, fallback_on=_fallback_on(use_case.model))
 
 
 def _chain(model: Model) -> Sequence[Model]:

@@ -7,9 +7,22 @@ All notable changes to ol-llm are recorded here. The format follows
 <!-- scriv-insert-here -->
 
 <a id='changelog-0.0.18'></a>
-## [0.0.18] - 2026-11-30
+## [0.0.18] - 2026-12-01
 
 ### Added
+
+- Decision ("system-one") models: `build_model`, `complete` and `run` build PydanticAI's
+  decision models, so an agent's output fields are answered as typed questions with
+  probabilities. Providers: `azure-decision:` (Microsoft-Decision on an Azure Foundry
+  account, `Settings.azure_decision_endpoint` or `OL_LLM_AZURE_DECISION_ENDPOINT`, with
+  `Settings.azure_ad_token_provider`), `system-one:` (any System One server,
+  `OL_LLM_SYSTEMONE_BASE_URL` and `OL_LLM_SYSTEMONE_API_KEY`), `typesafe:`
+  (`TYPESAFE_API_KEY`), `openai-decisions:` and `google-decisions:`. They run under the use
+  case's policy, error classes and tracing, and fall back only to other decision models,
+  on an outage or when a model hands the step off (#100).
+- `LLMResult.provider_details` holds the final response's provider details: a decision
+  model's confidence and probabilities per output field (#100).
+- The model catalog has a `decision` kind and lists `azure-decision:Decision-1.1` (#100).
 
 - Catalog entries for `openai:gpt-6-luna`, `openai:gpt-6-sol`, `azure:gpt-6-luna`, and `azure:gpt-6-sol`, so they build without the `model_status:uncataloged` tag and have a price in the spend rules. Both models are priced by prompt length, and the catalog records the price for prompts up to 272,000 tokens (#98).
 
@@ -30,6 +43,14 @@ All notable changes to ol-llm are recorded here. The format follows
 - A `put` replaces the stored note of the same app, kind and subject unless its event is older; an older one is dropped (#108).
 - The Hindsight backend tags each note `kind:`, `source:` and, for a course kind, `course:`, sends the event time as the retain timestamp, and skips stored units without those tags, which includes every note written before this release. Deploy the Hindsight extension that accepts these tags before upgrading an app (#108).
 - Memory spans record `ol.memory.kind`, `ol.memory.subject`, `ol.memory.course`, `ol.memory.kinds` and `ol.memory.result_ids` in place of `ol.memory.key` and `ol.memory.result_keys` (#108).
+
+- `ol_llm.langchain.classify_chat_failure` is now `ol_llm.retries.classify_http_failure` (#100).
+- The `pydantic-ai` extra and every provider extra require `pydantic-ai-slim>=2.68` (was
+  2.66). PydanticAI 2.66 and 2.67 do not know the `google-decisions:` provider (#100).
+
+- A refused token exchange raises `MemoryUnauthenticated` only for a 400 `invalid_request` or `invalid_token`, which Keycloak sends for an expired or unverifiable session token. Any other 400, 401 or 403 now raises `MemoryRejected` (before, only `invalid_client` did), since exchanging a fresh session token fails the same way until the exchange client's configuration changes: e.g. a 403 `access_denied` (the session token does not name the exchange client as an audience), a 400 `invalid_scope`, or a 400, 401 or 403 with no OAuth error code, as a proxy in front of Keycloak may send. A caller that handles `MemoryUnauthenticated` by asking the learner to sign in again no longer does so for these. Keycloak also sends `invalid_request` for some client misconfigurations (e.g. standard token exchange off for the client, or the audience scope missing), and those still raise `MemoryUnauthenticated`, because only the error description tells them apart (#111).
+- The Hindsight backend's `learner` raises `MemoryUnauthenticated` for a token the service would not take as a learner's: one with a `client_id` claim or no `sid` (a client-credentials token), or whose `sub` is not a Keycloak user id. The service answered reads with a client-credentials token holding the general grant, or with a `sub` that is not a user id, with a 404, which the backend returned as an empty memory (#111).
+- The Hindsight backend skips a stored unit with no chunk index, as it skips other units no app wrote through the library, instead of placing it first in its note. The deployed service stores every note as chunks, so each of a note's units has one. A search whose recall ranks such a unit, or a note deleted since the recall, among its best goes on to the next note, so it still returns up to `limit` notes (#111).
 
 ### Security
 

@@ -55,24 +55,25 @@ dependencies = [
 
 [project.optional-dependencies]
 # The default construction path for agents and single calls.
-pydantic-ai = ["pydantic-ai-slim>=2.66,<3"]
+pydantic-ai = ["pydantic-ai-slim>=2.68,<3"]
 # traced_chat, for call sites that keep their LangChain or LangGraph chat models.
 langchain = ["langchain-core>=1.1,<2"]
 # Provider SDKs, each through PydanticAI's own extra, so a provider extra also
 # installs PydanticAI.
-anthropic = ["pydantic-ai-slim[anthropic]>=2.66,<3"]
-bedrock = ["pydantic-ai-slim[bedrock]>=2.66,<3"]
-google = ["pydantic-ai-slim[google]>=2.66,<3"]
-mistral = ["pydantic-ai-slim[mistral]>=2.66,<3"]
-openai = ["pydantic-ai-slim[openai]>=2.66,<3"]
+anthropic = ["pydantic-ai-slim[anthropic]>=2.68,<3"]
+bedrock = ["pydantic-ai-slim[bedrock]>=2.68,<3"]
+google = ["pydantic-ai-slim[google]>=2.68,<3"]
+mistral = ["pydantic-ai-slim[mistral]>=2.68,<3"]
+openai = ["pydantic-ai-slim[openai]>=2.68,<3"]
 # PydanticAI's first-party capabilities: in-session memory, compaction, and
 # conversation search. Each harness release pins pydantic-ai-slim exactly, so
 # this extra also fixes the PydanticAI version. 0.x: pinned to a minor series.
 # Releases before 0.70 have quadratic backtracking in the default `jwt`
 # secret-redaction pattern (GHSA-5m5q-5qj4-gx9h) and in ToolOutputLimits'
 # strip_ansi (GHSA-m4cr-m4qc-9hh3), and before 0.66 the `private_key` one
-# (GHSA-mfx5-pc32-32m8). Slim 2.66 fixes eight advisories that affect 2.65 and earlier
-# (GHSA-m5vj-8mcw-82qx and others), hence the 2.66 floor on every extra above.
+# (GHSA-mfx5-pc32-32m8). Slim 2.66 fixes eight advisories that affect 2.65 and
+# earlier (GHSA-m5vj-8mcw-82qx and others). Every extra above requires 2.68, the
+# first release whose model inference knows the google-decisions provider.
 harness = ["pydantic-ai-harness>=0.71,<0.72"]
 # The Hindsight backend of ol_llm.memory. The client is generated from the
 # server's API, so it follows the deployed server's minor version
