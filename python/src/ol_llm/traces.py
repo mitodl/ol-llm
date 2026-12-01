@@ -68,6 +68,20 @@ def current_call() -> CallTrace | None:
     return _current_call.get()
 
 
+def content_allowed() -> bool:
+    """Return whether the call this runs inside lets a span opened here carry content.
+
+    ``False`` inside a traced call whose use case keeps content out of its traces
+    (``UseCase.trace_content``), so a call or memory operation nested in it keeps
+    its content out too. ``include_content`` still decides outside such a call.
+
+    :returns: whether the enclosing call allows content.
+    :rtype: bool
+    """
+    call = _current_call.get()
+    return call is None or call.content
+
+
 def mark_degraded(reasons: Sequence[DegradedReason]) -> None:
     """Mark the current call's result degraded, on its span and for destinations.
 
@@ -169,6 +183,7 @@ class TracedCall:
         :param args: the input, in the order of ``stand_in``'s parameters.
         """
         outcome = TraceOutput()
+        inherited = content_allowed()
         provider = tracer_provider(self.use_case.app) if self.traced else None
         if provider is None or not active():
             token = _current_call.set(None)
@@ -177,7 +192,7 @@ class TracedCall:
             finally:
                 _current_call.reset(token)
             return
-        content = include_content(self.use_case)
+        content = include_content(self.use_case) and inherited
         inputs = (
             dict(inspect.signature(stand_in).bind(*args).arguments) if content else None
         )
@@ -374,7 +389,7 @@ def _embedding_span(call: TracedCall, texts: list[str]) -> Generator[Span | None
         attrs.REQUEST_MODEL: model_name,
         attrs.INPUTS_COUNT: len(texts),
     }
-    content = include_content(call.use_case)
+    content = include_content(call.use_case) and content_allowed()
     if content:
         attributes[attrs.EMBEDDING_INPUTS] = json.dumps(texts)
     with provider.get_tracer("ol_llm").start_as_current_span(

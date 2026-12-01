@@ -8,7 +8,15 @@ import ol_llm.catalog as catalog_module
 import opik
 import pytest
 from conftest import fresh_checks
-from ol_llm import Attribution, UseCase, embed_sync, traced_embedding, traces, tracing
+from ol_llm import (
+    Attribution,
+    UseCase,
+    embed_sync,
+    traced_chat,
+    traced_embedding,
+    traces,
+    tracing,
+)
 from ol_llm.catalog import Catalog, CatalogEntry, load_catalog
 from ol_llm.testing import override_embedding_models, tracing_disabled
 from ol_llm.trace_destinations.opik_destination import PROJECT_NAME
@@ -139,6 +147,31 @@ def test_a_use_case_without_trace_content_records_no_texts(
     assert not trace.input
     assert not trace.output
     [span] = exported.get_finished_spans()
+    assert "inputs" not in (span.attributes or {})
+
+
+def test_an_embedding_inside_a_call_without_trace_content_records_no_texts(
+    exported: InMemorySpanExporter,
+) -> None:
+    derivation = UseCase(
+        app="mit-learn",
+        name="observation-derivation",
+        profile="batch",
+        model="openai:gpt-4o-mini",
+        trace_content=False,
+    )
+
+    with opik.record_traces_locally() as storage:
+        with traced_chat(derivation, "the learner's answer") as chat:
+            embed_two()
+            chat.record("an observation")
+        [trace] = storage.trace_trees
+    tracing.flush()
+
+    assert not trace.input
+    assert not trace.output
+    assert all(not span.input and not span.output for span in trace.spans)
+    [span] = [s for s in exported.get_finished_spans() if s.name.startswith("embed")]
     assert "inputs" not in (span.attributes or {})
 
 

@@ -11,6 +11,7 @@ from importlib.metadata import EntryPoint, EntryPoints
 from typing import Any, TypeVar
 from zoneinfo import ZoneInfo
 
+import ol_llm
 import ol_llm.memory
 import opik
 import pytest
@@ -200,6 +201,28 @@ def test_spans_carry_no_note_content_without_include_content(
         if span.status.status_code == StatusCode.ERROR
     ]
     assert failed.status.description is None
+
+
+def test_spans_inside_a_call_without_trace_content_carry_no_note_content(
+    exported: InMemorySpanExporter,
+) -> None:
+    derivation = ol_llm.UseCase(
+        app="learn-ai",
+        name="observation-derivation",
+        profile="batch",
+        model="openai:gpt-4o-mini",
+        trace_content=False,
+    )
+    notes = learner(in_memory())
+    run(notes.put(PREF, "secret text", event_time=WHEN))
+
+    with ol_llm.traced_chat(derivation, "secret prompt") as chat:
+        run(notes.search("secret text"))
+        chat.record("secret reply")
+
+    [search] = [span for span in spans(exported) if span["name"] == "memory search"]
+    assert "secret" not in repr(search), search
+    assert search[OPIK_METADATA + "memory.result_ids"] == (f"learn-ai.{PREF}",)
 
 
 def test_a_failed_operation_marks_its_span(exported: InMemorySpanExporter) -> None:

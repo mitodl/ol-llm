@@ -508,6 +508,11 @@ def test_a_use_case_without_trace_content_keeps_it_off_its_spans_alone(
     ), "the derivation still exports its model span"
 
 
+def test_trace_content_must_be_a_bool() -> None:
+    with pytest.raises(TypeError, match="trace_content"):
+        replace(SUMMARY, trace_content="false")  # type: ignore[arg-type]
+
+
 def test_trace_content_cannot_turn_content_on() -> None:
     tracing.reset()
     configure_tracing(TracingConfig(include_content=False))

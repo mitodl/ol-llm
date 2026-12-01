@@ -94,7 +94,12 @@ class UseCase:
         traces even when ``OL_LLM_TRACE_CONTENT`` is on, e.g. for a call whose
         input holds a learner's answer to a graded problem (library spec §5.4
         item 4). The spans keep their attribution, model, usage and error types.
-        ``True`` follows ``OL_LLM_TRACE_CONTENT``; it cannot turn content on.
+        Library calls and memory operations made inside the call keep their
+        content out too, but an agent built for another use case still records
+        its own model spans' content, so declare that use case the same way. A
+        parent agent that calls this one as a tool records the tool's arguments
+        and result under its own setting. ``True`` follows
+        ``OL_LLM_TRACE_CONTENT``; it cannot turn content on.
     """
 
     app: str
@@ -119,22 +124,9 @@ class UseCase:
             model id longer than ``MODEL_ID_MAX_CHARS``, more than
             ``MAX_FALLBACK_MODELS`` fallbacks, a policy override without a reason, or
             an out-of-range value.
+        :raises TypeError: if ``trace_content`` is not a bool.
         """
-        if not self.app:
-            msg = "UseCase.app must not be empty"
-            raise ValueError(msg)
-        if not _NAME.fullmatch(self.name):
-            msg = (
-                "UseCase.name must be lowercase letters, digits, and hyphens, "
-                f"e.g. 'course-translation', not {self.name!r}"
-            )
-            raise ValueError(msg)
-        if self.name in _RESERVED_NAMES:
-            msg = f"UseCase.name may not be {self.name!r}, which is a profile name"
-            raise ValueError(msg)
-        if self.profile not in PROFILE_DEFAULTS:
-            msg = f"UseCase.profile must be 'request' or 'batch', not {self.profile!r}"
-            raise ValueError(msg)
+        self._check_identity()
         overrides = (self.timeout_seconds, self.max_retries, self.max_backoff_seconds)
         if any(value is not None for value in overrides) and not self.policy_reason:
             msg = (
@@ -142,6 +134,10 @@ class UseCase:
                 "defaults, so it must give a policy_reason"
             )
             raise ValueError(msg)
+        if not isinstance(self.trace_content, bool):
+            # A string such as "false" read from settings would keep content on.
+            msg = f"UseCase.trace_content must be a bool, not {self.trace_content!r}"
+            raise TypeError(msg)
         if self.output_retries < 0:
             msg = "UseCase.output_retries must not be negative"
             raise ValueError(msg)
@@ -170,6 +166,23 @@ class UseCase:
             max_retries=self.max_retries,
             max_backoff_seconds=self.max_backoff_seconds,
         )
+
+    def _check_identity(self) -> None:
+        if not self.app:
+            msg = "UseCase.app must not be empty"
+            raise ValueError(msg)
+        if not _NAME.fullmatch(self.name):
+            msg = (
+                "UseCase.name must be lowercase letters, digits, and hyphens, "
+                f"e.g. 'course-translation', not {self.name!r}"
+            )
+            raise ValueError(msg)
+        if self.name in _RESERVED_NAMES:
+            msg = f"UseCase.name may not be {self.name!r}, which is a profile name"
+            raise ValueError(msg)
+        if self.profile not in PROFILE_DEFAULTS:
+            msg = f"UseCase.profile must be 'request' or 'batch', not {self.profile!r}"
+            raise ValueError(msg)
 
     @property
     def model_ids(self) -> tuple[str, ...]:
