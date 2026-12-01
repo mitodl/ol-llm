@@ -117,11 +117,13 @@ def _element(note: Note) -> str:
     return f"<note {rendered}>\n{escape(_plain(note.text), quote=False)}\n</note>"
 
 
-_LESS_THAN = (0xFF1C, 0xFE64, 0x02C2, 0x2039, 0x3008, 0x27E8, 0x2329, 0x276C, 0x276E)
-_GREATER_THAN = (0xFF1E, 0xFE65, 0x02C3, 0x203A, 0x3009, 0x27E9, 0x232A, 0x276D, 0x276F)
-_BRACKET_LOOKALIKES: dict[int, str] = dict.fromkeys(_LESS_THAN, "<") | dict.fromkeys(
-    _GREATER_THAN, ">"
+_LESS_THAN: tuple[int, ...] = (
+    *(0xFF1C, 0xFE64, 0x02C2, 0x2039, 0x3008, 0x27E8, 0x2329, 0x276C, 0x276E),
 )
+_GREATER_THAN: tuple[int, ...] = (
+    *(0xFF1E, 0xFE65, 0x02C3, 0x203A, 0x3009, 0x27E9, 0x232A, 0x276D, 0x276F),
+)
+_BRACKET_LOOKALIKES = dict.fromkeys(_LESS_THAN, "<") | dict.fromkeys(_GREATER_THAN, ">")
 """Characters a model may read as ``<`` or ``>``, e.g. fullwidth or CJK angle
 brackets, folded to them so escaping catches a lookalike closing tag."""
 
