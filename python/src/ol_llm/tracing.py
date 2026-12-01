@@ -344,7 +344,9 @@ def tracer_provider(app: str, environment: str | None = None) -> TracerProvider 
 
     One per app and environment, so after ``ol_llm.settings.configure`` names
     another environment, agents built from then on get a provider whose spans
-    carry it.
+    carry it. Each lives until ``reset``: an agent built under an earlier
+    environment, or with explicit settings, still sends its spans through its
+    provider, and a provider that was shut down drops them.
 
     :param app: the app; a span outside any call goes to its project.
     :param environment: the environment the spans carry, e.g. from settings passed
