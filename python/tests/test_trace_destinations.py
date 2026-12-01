@@ -473,8 +473,24 @@ def test_the_otlp_destination_sends_content_when_opted_in(
 
 @pytest.mark.parametrize("name", sorted(trace_attributes.CONTENT))
 def test_the_otlp_content_setting_decides_every_content_attribute(name: str) -> None:
-    assert otlp._kept(name, content=True)  # noqa: SLF001
-    assert not otlp._kept(name, content=False)  # noqa: SLF001
+    span = ReadableSpan(name="span", attributes={name: "content"})
+
+    assert name in (otlp._filtered(span, content=True).attributes or {})  # noqa: SLF001
+    assert name not in (otlp._filtered(span, content=False).attributes or {})  # noqa: SLF001
+
+
+def test_without_content_otlp_drops_embedding_settings_that_carry_the_user_id() -> None:
+    settings = '{"extra_body": {"user": "user-1"}}'
+    span = ReadableSpan(
+        name="embeddings",
+        attributes={trace_attributes.PYDANTIC_AI_EMBEDDING_SETTINGS: settings},
+    )
+
+    filtered = otlp._filtered(span, content=False)  # noqa: SLF001
+
+    assert trace_attributes.PYDANTIC_AI_EMBEDDING_SETTINGS not in (
+        filtered.attributes or {}
+    )
 
 
 def test_the_otlp_content_setting_must_be_a_boolean(

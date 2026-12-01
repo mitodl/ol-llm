@@ -4,7 +4,8 @@ Every operation gets a span with the §4 attribution fields (app, use case,
 environment, and the per-call ``Attribution``), so recall is visible in the calling
 trace. Kinds, subjects, courses, apps and counts are recorded always: they come from
 the kind registry and the writer's closed sets. Note text, queries and metadata are
-recorded only when ``include_content`` is on.
+recorded only when ``include_content`` is on and the operation does not run inside a
+call whose use case keeps content out of its traces (``UseCase.trace_content``).
 
 Every ``put`` is checked against the kind registry (spec §5.5) before it reaches
 the backend, and the deployed service checks it again.
@@ -48,7 +49,7 @@ from ol_llm.memory.tokens import TokenExchange
 from ol_llm.policy import _NAME
 from ol_llm.settings import get_settings
 from ol_llm.traces import _record_error
-from ol_llm.tracing import include_content, tracer_provider
+from ol_llm.tracing import content_allowed, include_content, tracer_provider
 
 Scope = Literal["learner", "general", "admin"]
 
@@ -162,7 +163,7 @@ class _Call:
         if provider is None:
             yield None
             return
-        with_content = include_content()
+        with_content = include_content() and content_allowed()
         recorded: dict[str, _AttributeValue] = {
             attrs.attribution("app"): self.backend.app,
             attrs.attribution("use_case"): self.use_case,
@@ -203,7 +204,7 @@ def _record_notes(span: Span | None, notes: Sequence[Note]) -> None:
             attrs.MEMORY_RESULT_IDS: [note.id for note in notes],
         }
     )
-    if include_content():
+    if include_content() and content_allowed():
         span.set_attribute(
             attrs.MEMORY_RESULTS,
             json.dumps(
