@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 import ol_llm.memory
 import opik
 import pytest
-from conftest import runner_loop
+from conftest import LEARNER_TOKEN_CLAIMS, runner_loop
 from ol_llm import Attribution, close_thread_loop, plugins, run_coroutine, tracing
 from ol_llm.attribution import NO_ATTRIBUTION
 from ol_llm.memory import (
@@ -746,7 +746,7 @@ def test_sync_memory_refuses_a_running_loop() -> None:
 def test_the_runner_closes_the_hindsight_client_with_its_loop(
     keepalive_url: str,
 ) -> None:
-    claims = base64.urlsafe_b64encode(json.dumps({"sub": "learner"}).encode())
+    claims = base64.urlsafe_b64encode(json.dumps(LEARNER_TOKEN_CLAIMS).encode())
     token = f"e30.{claims.decode().rstrip('=')}.signature"
     backend = HindsightBackend(keepalive_url, app="learn-ai")
     notes = backend.learner(LearnerCredential(token))

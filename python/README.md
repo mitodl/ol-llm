@@ -864,9 +864,9 @@ Failures raise typed errors, classified by status and type, never by message tex
 | `MemoryNotFound` | `get` of a note that does not exist | no |
 | `MemoryForbidden` | a write the credential may not make, e.g. general memory with a learner token | no |
 | `MemoryFenced` | a write while the learner's memory is being forgotten | no |
-| `MemoryUnauthenticated` | the session token was refused or expired; exchange from a fresh one | no |
+| `MemoryUnauthenticated` | the session token was refused or expired (exchange from a fresh one), or a token that is not a learner's was passed as one | no |
 | `MemoryUnavailable` (`MemoryTimeout` for a timeout) | a dropped connection, a 408, 429 or 5xx | yes |
-| `MemoryRejected` | a malformed request or a misconfigured client | no |
+| `MemoryRejected` | a malformed request or a misconfigured client, e.g. an exchange client the session token does not name as an audience | no |
 | `MemoryUnsupported` | the configured backend lacks the capability | no |
 
 All of them subclass `MemoryStoreError` and carry `operation` and `status_code`. Each

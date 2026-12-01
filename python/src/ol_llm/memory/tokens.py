@@ -43,7 +43,17 @@ MEMORY_AUDIENCE_SCOPE = "ol-memory-audience"
 GENERAL_SCOPE = "ol-memory-general"
 """The client scope that grants general-memory writes to a client-credentials token."""
 
-_CLIENT_ERRORS = frozenset({400, 401, 403})
+_BAD_REQUEST = 400
+_CLIENT_ERRORS = frozenset({_BAD_REQUEST, 401, 403})
+# Keycloak's standard token exchange (StandardTokenExchangeProvider, 26.8) answers
+# a session token it cannot verify (expired, its session ended, a disabled user)
+# with a 400 invalid_request; invalid_token is the RFC 6750 code for the same
+# thing. Keycloak also sends a 400 invalid_request for several client
+# misconfigurations, e.g. standard token exchange off for the client, or the
+# audience scope not requested ("Requested audience not available"). Only the
+# error_description tells those apart from an expired session, and errors are
+# never classified by message text, so they read as MemoryUnauthenticated too.
+_SESSION_TOKEN_ERRORS = frozenset({"invalid_request", "invalid_token"})
 
 
 class TokenExchange(Protocol):
@@ -105,7 +115,9 @@ class KeycloakTokenExchange:
         :rtype: str
         :raises MemoryUnauthenticated: if Keycloak refuses the session token, e.g.
             because it expired.
-        :raises MemoryRejected: if Keycloak refuses the exchange client itself.
+        :raises MemoryRejected: if Keycloak refuses the exchange client itself, e.g.
+            a wrong secret, or a session token that does not name the client as an
+            audience.
         :raises MemoryUnavailable: if Keycloak cannot be reached.
         """
         http = self._given or self._http.get()
@@ -141,12 +153,16 @@ def _exchange_error(response: httpx2.Response) -> MemoryStoreError:
     except ValueError:
         code = ""
     message = f"token exchange refused: {response.status_code} {code}".rstrip()
-    if code == "invalid_client":
-        return MemoryRejected(
+    if response.status_code == _BAD_REQUEST and code in _SESSION_TOKEN_ERRORS:
+        return MemoryUnauthenticated(
             message, operation="exchange", status_code=response.status_code
         )
+    # The rest is the exchange client's configuration, which a fresh session token
+    # will not change: invalid_client (a wrong secret, an unknown or disabled
+    # audience), invalid_scope (the audience scope is not on the client), and 403
+    # access_denied (the session token does not name the client as an audience).
     if response.status_code in _CLIENT_ERRORS:
-        return MemoryUnauthenticated(
+        return MemoryRejected(
             message, operation="exchange", status_code=response.status_code
         )
     return from_status(response.status_code, message, operation="exchange")
