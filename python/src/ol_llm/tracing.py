@@ -36,11 +36,12 @@ thread in the child.
 import os
 import threading
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.sampling import Decision, Sampler, SamplingResult
 from opentelemetry.trace import Link, SpanKind, TraceState
 from opentelemetry.util.types import Attributes
@@ -61,25 +62,30 @@ from ol_llm.settings import get_settings
 from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations import (
     DEFAULT_DESTINATIONS,
+    CallTrace,
     DestinationSettings,
     TraceDestination,
     build_destinations,
     tracing_disabled,
 )
-from ol_llm.trace_destinations.interface import parse_bool
+from ol_llm.trace_destinations.interface import parse_bool, strip_content
 
 __all__ = [
     "DEFAULT_TOKEN_LIFETIME_SECONDS",
     "REFRESH_SKEW_SECONDS",
     "TOKEN_REQUEST_TIMEOUT_SECONDS",
     "ActiveSampler",
+    "ContentGate",
     "HttpxBearerAuth",
     "KeycloakClient",
     "KeycloakTokens",
     "RequestsBearerAuth",
     "TracingConfig",
     "active",
+    "call_context",
     "configure_tracing",
+    "content_allowed",
+    "current_call",
     "destinations",
     "enabled",
     "flush",
@@ -375,8 +381,82 @@ def _build_provider(app: str, environment: str, state: _Tracing) -> TracerProvid
         sampler=ActiveSampler(),
     )
     for destination in state.destinations:
-        provider.add_span_processor(destination.span_processor(app))
+        provider.add_span_processor(ContentGate(destination.span_processor(app)))
     return provider
+
+
+call_context: ContextVar[CallTrace | None] = ContextVar(
+    "ol_llm_current_call", default=None
+)
+"""The traced call the caller is inside, which ``ol_llm.traces`` sets."""
+
+
+def current_call() -> CallTrace | None:
+    """Return the traced call the caller is inside, ``None`` outside one.
+
+    ``None`` too inside a call that is not traced, even one inside a traced call.
+
+    :returns: the call.
+    :rtype: CallTrace | None
+    """
+    return call_context.get()
+
+
+def content_allowed() -> bool:
+    """Return whether the call this runs inside lets a span opened here carry content.
+
+    ``False`` inside a traced call whose use case keeps content out of its traces
+    (``UseCase.trace_content``), so a call or memory operation nested in it keeps
+    its content out too. ``include_content`` still decides outside such a call.
+
+    :returns: whether the enclosing call allows content.
+    :rtype: bool
+    """
+    call = call_context.get()
+    return call is None or call.content
+
+
+class ContentGate(SpanProcessor):
+    """Strips content from a span started inside a call that keeps content out.
+
+    The library leaves content off the spans it opens there itself, but an
+    embedder or agent built for another use case records under that use case's
+    setting, fixed when it was built, e.g. PydanticAI's embedding span keeps the
+    texts it embedded. A destination gets such a span through
+    ``trace_destinations.interface.strip_content``.
+
+    :param destination: the destination's span processor.
+    """
+
+    def __init__(self, destination: SpanProcessor) -> None:
+        """Wrap the destination's processor."""
+        self._destination = destination
+        self._lock = threading.Lock()
+        self._gated: set[int] = set()
+
+    def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+        """Note whether the span starts inside a call that keeps content out."""
+        if not content_allowed() and span.context is not None:
+            with self._lock:
+                self._gated.add(span.context.span_id)
+        self._destination.on_start(span, parent_context)
+
+    def on_end(self, span: ReadableSpan) -> None:
+        """Hand the destination the span, without content if it was gated."""
+        gated = False
+        if span.context is not None:
+            with self._lock:
+                gated = span.context.span_id in self._gated
+                self._gated.discard(span.context.span_id)
+        self._destination.on_end(strip_content(span) if gated else span)
+
+    def shutdown(self) -> None:
+        """Shut down the destination's processor."""
+        self._destination.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        """Flush the destination's processor."""
+        return self._destination.force_flush(timeout_millis)
 
 
 def include_content(use_case: UseCase | None = None) -> bool:

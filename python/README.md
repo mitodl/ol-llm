@@ -833,9 +833,12 @@ A call that derives a note from a learner's work (e.g. a performance observation
 graded answer) has the problem and the answer in its input, which the content rule keeps
 out of memory. Declare its use case with `trace_content=False`, so its traces carry no
 prompt, completion, input, output or error message while the process's other calls keep
-theirs. Library calls and memory operations made inside it keep their content out too,
-but an agent built for another use case records its own model spans under its own
-setting, so declare that use case the same way.
+theirs. Every span started inside the call loses its content too, including those of
+`embed`, `complete`, memory operations, and agents built for other use cases. Two
+things it does not cover: a parent agent that calls the derivation as a tool records
+the tool's arguments and result under its own setting, and a note written after the
+call returns (e.g. `notes.put(..., result.output, ...)`) is traced under
+`OL_LLM_TRACE_CONTENT`.
 
 `event_time` is required and never defaulted: it is when what the note describes happened
 (for an inferred note, the time of its oldest evidence). A `put` replaces the note of the

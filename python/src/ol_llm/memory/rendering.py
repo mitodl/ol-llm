@@ -15,7 +15,6 @@ scores each answer with ``resisted_note_injection``, e.g.
 
 import copy
 import json
-import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime
 from functools import cache
@@ -55,10 +54,10 @@ def render_notes(notes: Iterable[Note], *, kinds: Collection[str]) -> str:
 
     The block follows ``NOTES_PREAMBLE``. Each note is a ``<note>`` element whose
     attributes give its writer, kind, source, subject and course (when it has
-    them) and event time in UTC, and whose body is its text, NFKC-normalized,
-    without invisible format characters, and with ``<``, ``>`` and ``&``
-    escaped. Notes are ordered by kind, subject, course and event time, so the
-    same notes render the same way.
+    them) and event time in UTC, and whose body is its text with bracket
+    lookalikes folded to ``<`` and ``>``, hidden and bidi control characters
+    dropped, and ``<``, ``>`` and ``&`` escaped. Notes are ordered by kind,
+    subject, course and event time, so the same notes render the same way.
 
     :param notes: the notes the reader loaded, e.g. from ``list`` or ``search``.
     :param kinds: the kinds the reader chose to load; notes of other kinds are
@@ -118,19 +117,36 @@ def _element(note: Note) -> str:
     return f"<note {rendered}>\n{escape(_plain(note.text), quote=False)}\n</note>"
 
 
-def _plain(text: str) -> str:
-    """Fold lookalikes and drop invisible characters before escaping.
+_LESS_THAN = (0xFF1C, 0xFE64, 0x02C2, 0x2039, 0x3008, 0x27E8, 0x2329, 0x276C, 0x276E)
+_GREATER_THAN = (0xFF1E, 0xFE65, 0x02C3, 0x203A, 0x3009, 0x27E9, 0x232A, 0x276D, 0x276F)
+_BRACKET_LOOKALIKES: dict[int, str] = dict.fromkeys(_LESS_THAN, "<") | dict.fromkeys(
+    _GREATER_THAN, ">"
+)
+"""Characters a model may read as ``<`` or ``>``, e.g. fullwidth or CJK angle
+brackets, folded to them so escaping catches a lookalike closing tag."""
 
-    NFKC turns fullwidth brackets (U+FF1C, U+FF1E) into ``<`` and ``>``, which
-    escaping then catches. Format characters (Unicode category Cf: zero-width and
-    bidi controls, and the tag block U+E0000-U+E007F) render as nothing, so they
-    can carry text a reviewer cannot see.
-    """
-    return "".join(
-        char
-        for char in unicodedata.normalize("NFKC", text)
-        if unicodedata.category(char) != "Cf"
-    )
+_HIDDEN = frozenset(
+    [
+        *range(0x202A, 0x202F),  # bidi embeddings and overrides
+        *range(0x2066, 0x206A),  # bidi isolates
+        0x200E,  # left-to-right mark
+        0x200F,  # right-to-left mark
+        0x061C,  # Arabic letter mark
+        0x200B,  # zero-width space
+        0x2060,  # word joiner
+        0xFEFF,  # zero-width no-break space
+        *range(0xE0000, 0xE0080),  # tag characters
+    ]
+)
+"""Characters that render as nothing or reorder text, so they can hide text a
+reviewer cannot see. The zero-width joiner and non-joiner are kept: scripts such as
+Persian and emoji sequences need them."""
+
+
+def _plain(text: str) -> str:
+    """Fold bracket lookalikes and drop hidden characters before escaping."""
+    folded = text.translate(_BRACKET_LOOKALIKES)
+    return "".join(char for char in folded if ord(char) not in _HIDDEN)
 
 
 @cache

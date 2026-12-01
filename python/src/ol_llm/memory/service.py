@@ -48,8 +48,8 @@ from ol_llm.memory.kinds import (
 from ol_llm.memory.tokens import TokenExchange
 from ol_llm.policy import _NAME
 from ol_llm.settings import get_settings
-from ol_llm.traces import _record_error, content_allowed
-from ol_llm.tracing import include_content, tracer_provider
+from ol_llm.traces import _record_error
+from ol_llm.tracing import content_allowed, include_content, tracer_provider
 
 Scope = Literal["learner", "general", "admin"]
 

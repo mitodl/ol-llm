@@ -94,11 +94,12 @@ class UseCase:
         traces even when ``OL_LLM_TRACE_CONTENT`` is on, e.g. for a call whose
         input holds a learner's answer to a graded problem (library spec §5.4
         item 4). The spans keep their attribution, model, usage and error types.
-        Library calls and memory operations made inside the call keep their
-        content out too, but an agent built for another use case still records
-        its own model spans' content, so declare that use case the same way. A
-        parent agent that calls this one as a tool records the tool's arguments
-        and result under its own setting. ``True`` follows
+        Every span started inside the call loses its content too, including
+        those of library calls, memory operations, and embedders or agents built
+        for other use cases. A parent agent that calls this one as a tool records
+        the tool's arguments and result under its own setting, and a note
+        written after the call returns is traced under ``OL_LLM_TRACE_CONTENT``.
+        ``True`` follows
         ``OL_LLM_TRACE_CONTENT``; it cannot turn content on.
     """
 

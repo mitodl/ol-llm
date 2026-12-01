@@ -13,7 +13,7 @@ callbacks for LangChain runs (``chat_callbacks``).
 
 import traceback
 from abc import ABC, abstractmethod
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor
 from opentelemetry.trace import Span, Status
 
+from ol_llm import trace_attributes as attrs
 from ol_llm.attribution import DegradedReason, TraceFields
 from ol_llm.keycloak import KeycloakTokens
 from ol_llm.policy import UseCase
@@ -81,6 +82,53 @@ def copy_span(
         start_time=span.start_time,
         end_time=span.end_time,
         instrumentation_scope=span.instrumentation_scope,
+    )
+
+
+def strip_content(
+    span: ReadableSpan, *, keep: Callable[[str], bool] = lambda _name: True
+) -> ReadableSpan:
+    """Return a copy of an ended span without prompts, completions, or learner text.
+
+    Keeps the ``ol.*`` and ``gen_ai.*`` attributes that are not content
+    (``trace_attributes.CONTENT`` and the ``gen_ai`` prompt and completion
+    prefixes) and drops every other attribute, since an instrumentation library's
+    own attributes, e.g. PydanticAI's embedding ``embeddings`` or an agent run's
+    ``final_result``, may carry content. Of the events it keeps only the
+    exception's type, and of the status only its code.
+
+    :param span: the span.
+    :param keep: a further test each kept attribute's name must pass, e.g. to
+        drop the user id as well.
+    :returns: the copy.
+    :rtype: ReadableSpan
+    """
+    attributes = {
+        name: value
+        for name, value in (span.attributes or {}).items()
+        if name.startswith((attrs.OL_PREFIX, "gen_ai."))
+        and name not in attrs.CONTENT
+        and not name.startswith(attrs.GEN_AI_CONTENT_PREFIXES)
+        and keep(name)
+    }
+    events = [
+        Event(
+            attrs.EXCEPTION_EVENT,
+            {
+                name: value
+                for name, value in (event.attributes or {}).items()
+                if name in {attrs.EXCEPTION_TYPE, attrs.EXCEPTION_ESCAPED}
+            },
+            timestamp=event.timestamp,
+        )
+        for event in span.events
+        if event.name == attrs.EXCEPTION_EVENT
+    ]
+    return copy_span(
+        span,
+        attributes=attributes,
+        events=events,
+        status=Status(span.status.status_code),
     )
 
 

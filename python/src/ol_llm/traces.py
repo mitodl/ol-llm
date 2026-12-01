@@ -20,7 +20,6 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -44,42 +43,15 @@ from ol_llm.settings import get_settings
 from ol_llm.trace_destinations import CallTrace
 from ol_llm.tracing import (
     active,
+    content_allowed,
     destinations,
     enabled,
     include_content,
     tracer_provider,
 )
+from ol_llm.tracing import call_context as _current_call
 
 _T = TypeVar("_T")
-
-_current_call: ContextVar[CallTrace | None] = ContextVar(
-    "ol_llm_current_call", default=None
-)
-
-
-def current_call() -> CallTrace | None:
-    """Return the traced call the caller is inside, ``None`` outside one.
-
-    ``None`` too inside a call that is not traced, even one inside a traced call.
-
-    :returns: the call.
-    :rtype: CallTrace | None
-    """
-    return _current_call.get()
-
-
-def content_allowed() -> bool:
-    """Return whether the call this runs inside lets a span opened here carry content.
-
-    ``False`` inside a traced call whose use case keeps content out of its traces
-    (``UseCase.trace_content``), so a call or memory operation nested in it keeps
-    its content out too. ``include_content`` still decides outside such a call.
-
-    :returns: whether the enclosing call allows content.
-    :rtype: bool
-    """
-    call = _current_call.get()
-    return call is None or call.content
 
 
 def mark_degraded(reasons: Sequence[DegradedReason]) -> None:
@@ -322,9 +294,10 @@ def traced_embedding(
     Wrap each provider request, not a call that hedges or caches around several, so
     the trace counts every request that was billed. The client must call the use
     case's model: the span names it. The block's exception passes through
-    unchanged; the spans record its message only when ``include_content`` is on,
-    and its type either way. The texts are recorded only when ``include_content``
-    is on, and the vectors never are.
+    unchanged; the spans record its message only when the call carries content
+    (``include_content`` for the use case, and no enclosing call that keeps content
+    out), and its type either way. The texts are recorded under the same rule, and
+    the vectors never are.
 
     The call is a child of the current trace, or a new trace. A worker thread does
     not inherit the caller's context, so a request made on one is its own trace
