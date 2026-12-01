@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+import ol_llm.settings as settings_module
 import opik
 import pytest
 from conftest import (
@@ -33,14 +34,14 @@ from ol_llm import (
     run_sync,
     tracing,
 )
-from ol_llm.models import agent_over, build_agent, build_model
+from ol_llm.models import agent_over, build_agent, build_model, override_models
 from ol_llm.settings import Settings, configure
 from ol_llm.testing import tracing_disabled
 from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations.opik_destination import PROJECT_NAME
 from ol_llm.tracing import TracingConfig, configure_tracing
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import Tracer, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
@@ -207,6 +208,29 @@ def test_an_agent_built_after_reconfiguring_traces_the_new_environment(
         )
         for span in spans
     } == set(environments.items())
+
+
+@pytest.mark.parametrize("via_model", [False, True])
+def test_explicit_settings_name_the_environment_without_configured_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    via_model: bool,  # noqa: FBT001
+) -> None:
+    monkeypatch.setattr(settings_module, "_settings", None)
+    settings = Settings(environment="qa")
+
+    with override_models(replying("ok")):
+        agent = (
+            agent_over(build_model(SUMMARY, settings=settings))
+            if via_model
+            else build_agent(SUMMARY, settings=settings)
+        )
+
+    [capability] = [
+        c for c in agent.root_capability.capabilities if isinstance(c, Instrumentation)
+    ]
+    tracer = capability.settings.tracer
+    assert isinstance(tracer, Tracer)
+    assert tracer.resource.attributes[DEPLOYMENT_ENVIRONMENT_NAME] == "qa"
 
 
 def test_the_user_id_reaches_the_provider() -> None:

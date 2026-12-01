@@ -525,6 +525,7 @@ class PolicyModel(WrapperModel):
     catalog_entry: CatalogEntry | None
     profile_name: Profile
     policy: CallPolicy
+    environment: str | None
 
     def __init__(  # noqa: PLR0913
         self,
@@ -535,6 +536,7 @@ class PolicyModel(WrapperModel):
         catalog_entry: CatalogEntry | None,
         policy: CallPolicy,
         build: Callable[[], Model] | None = None,
+        environment: str | None = None,
     ) -> None:
         """Wrap a provider model.
 
@@ -546,6 +548,8 @@ class PolicyModel(WrapperModel):
         :param policy: the resolved policy.
         :param build: builds the same provider model again, once for each event
             loop requests run on; ``None`` sends every request to ``wrapped``.
+        :param environment: the environment of the settings the model was built
+            with, for its agent's spans; ``None`` takes the configured settings'.
         """
         super().__init__(wrapped)
         self.use_case = use_case.name
@@ -554,6 +558,7 @@ class PolicyModel(WrapperModel):
         self.catalog_entry = catalog_entry
         self.profile_name = use_case.profile
         self.policy = policy
+        self.environment = environment
         self._loop_models = (
             None if build is None else LoopLocal(build, close_provider_model)
         )
@@ -1178,6 +1183,7 @@ def build_model(use_case: UseCase, *, settings: Settings | None = None) -> Model
             build=None
             if factory is None
             else partial(infer_model, model_id, provider_factory=factory),
+            environment=None if settings is None else settings.environment,
         )
         for model_id, entry in zip(use_case.model_ids, entries, strict=True)
     ]
@@ -1198,11 +1204,15 @@ def call_site(model: Model) -> UseCase:
     :rtype: UseCase
     :raises TypeError: if the model did not come from ``build_model``.
     """
+    return _primary(model).call_site
+
+
+def _primary(model: Model) -> PolicyModel:
     primary = _chain(model)[0]
     if not isinstance(primary, PolicyModel):
         msg = f"{model!r} was not built by ol_llm.build_model"
         raise TypeError(msg)
-    return primary.call_site
+    return primary
 
 
 def catalog_tags(model: Model) -> tuple[str, ...]:
@@ -1228,14 +1238,18 @@ def catalog_tags(model: Model) -> tuple[str, ...]:
     return status_tags(entries)
 
 
-def instrumentation_settings(use_case: UseCase) -> InstrumentationSettings | None:
+def instrumentation_settings(
+    use_case: UseCase, environment: str | None = None
+) -> InstrumentationSettings | None:
     """Return the settings that send a use case's model spans to Opik.
 
     :param use_case: the call site; its app is the Opik project.
+    :param environment: the environment the spans carry; ``None`` takes the
+        configured settings'.
     :returns: the settings, or ``None`` when tracing is off.
     :rtype: InstrumentationSettings | None
     """
-    if (provider := tracer_provider(use_case.app)) is None:
+    if (provider := tracer_provider(use_case.app, environment)) is None:
         return None
     content = include_content()
     return InstrumentationSettings(
@@ -1245,14 +1259,18 @@ def instrumentation_settings(use_case: UseCase) -> InstrumentationSettings | Non
     )
 
 
-def instrumentation(use_case: UseCase) -> list[AbstractCapability[Any]]:
+def instrumentation(
+    use_case: UseCase, environment: str | None = None
+) -> list[AbstractCapability[Any]]:
     """Return the capability that sends a use case's model spans to Opik.
 
     :param use_case: the call site; its app is the Opik project.
+    :param environment: the environment the spans carry; ``None`` takes the
+        configured settings'.
     :returns: the ``Instrumentation`` capability, or nothing when tracing is off.
     :rtype: list[AbstractCapability[Any]]
     """
-    if (settings := instrumentation_settings(use_case)) is None:
+    if (settings := instrumentation_settings(use_case, environment)) is None:
         return []
     return [Instrumentation(settings=settings)]
 
@@ -1549,7 +1567,8 @@ def agent_over(  # noqa: PLR0913
         or ``model_settings`` sets ``timeout`` or a user id field.
     :raises TypeError: if the model did not come from ``build_model``.
     """
-    use_case = call_site(model)
+    primary = _primary(model)
+    use_case = primary.call_site
     _check_output_mode(output_type, model)
     if model_settings:
         _check_model_settings(model_settings)
@@ -1564,7 +1583,7 @@ def agent_over(  # noqa: PLR0913
         toolsets=toolsets,
         capabilities=[
             RaiseContentFilterError(),
-            *instrumentation(use_case),
+            *instrumentation(use_case, primary.environment),
             *([_RequestSettings(model_settings)] if model_settings else []),
             *(capabilities or ()),
         ],

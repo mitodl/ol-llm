@@ -339,14 +339,16 @@ def active() -> bool:
     )
 
 
-def tracer_provider(app: str) -> TracerProvider | None:
+def tracer_provider(app: str, environment: str | None = None) -> TracerProvider | None:
     """Return the tracer provider for an app's spans.
 
-    One per app and ``Settings.environment``, so after ``ol_llm.settings.configure``
-    names another environment, agents built from then on get a provider whose
-    spans carry it.
+    One per app and environment, so after ``ol_llm.settings.configure`` names
+    another environment, agents built from then on get a provider whose spans
+    carry it.
 
     :param app: the app; a span outside any call goes to its project.
+    :param environment: the environment the spans carry, e.g. from settings passed
+        to ``build_agent``; ``None`` takes the configured settings'.
     :returns: the provider, or ``None`` when tracing is off or no destination
         remains (each named one was not configured).
     :rtype: TracerProvider | None
@@ -355,7 +357,7 @@ def tracer_provider(app: str) -> TracerProvider | None:
         state = _state()
         if not state.config.enabled or not state.destinations:
             return None
-        key = (app, get_settings().environment)
+        key = (app, environment or get_settings().environment)
         if (provider := state.providers.get(key)) is None:
             provider = state.providers[key] = _build_provider(*key, state)
         return provider
