@@ -479,6 +479,20 @@ def test_the_otlp_content_setting_decides_every_content_attribute(name: str) -> 
     assert name not in (otlp._filtered(span, content=False).attributes or {})  # noqa: SLF001
 
 
+def test_without_content_otlp_drops_embedding_settings_that_carry_the_user_id() -> None:
+    settings = '{"extra_body": {"user": "user-1"}}'
+    span = ReadableSpan(
+        name="embeddings",
+        attributes={trace_attributes.PYDANTIC_AI_EMBEDDING_SETTINGS: settings},
+    )
+
+    filtered = otlp._filtered(span, content=False)  # noqa: SLF001
+
+    assert trace_attributes.PYDANTIC_AI_EMBEDDING_SETTINGS not in (
+        filtered.attributes or {}
+    )
+
+
 def test_the_otlp_content_setting_must_be_a_boolean(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

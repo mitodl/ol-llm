@@ -82,7 +82,14 @@ class ForkSafeExporter(SpanExporter):
 def _filtered(span: ReadableSpan, *, content: bool) -> ReadableSpan:
     """Return a copy of ``span`` with only what the destination may receive."""
     if not content:
-        return strip_content(span, keep=lambda name: name != attrs.USER_ID)
+        # Only ol.* and gen_ai.*: PydanticAI's embedding settings, which
+        # strip_content keeps for Opik, carry the user id in extra_body.user.
+        return strip_content(
+            span,
+            keep=lambda name: (
+                name != attrs.USER_ID and name.startswith((attrs.OL_PREFIX, "gen_ai."))
+            ),
+        )
     attributes = {
         name: value
         for name, value in (span.attributes or {}).items()
