@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Any
 
 import ol_llm.catalog as catalog_module
+import ol_llm.settings as settings_module
 import opik
 import pytest
 from botocore.exceptions import ReadTimeoutError
@@ -40,9 +41,10 @@ from ol_llm.catalog import (
 from ol_llm.embeddings import PolicyEmbeddingModel, build_embedder, shared_embedder
 from ol_llm.settings import GatewayRoute
 from ol_llm.testing import override_embedding_models, tracing_disabled
+from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations.opik_destination import PROJECT_NAME
 from ol_llm.tracing import TracingConfig, configure_tracing
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import Tracer, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
@@ -382,6 +384,20 @@ def test_with_tracing_off_nothing_is_recorded(exported: InMemorySpanExporter) ->
     with override_embedding_models(TestEmbeddingModel()):
         assert build_embedder(SEARCH).instrument is False
     assert exported.get_finished_spans() == ()
+
+
+def test_explicit_settings_name_the_environment_without_configured_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings_module, "_settings", None)
+
+    with override_embedding_models(TestEmbeddingModel()):
+        embedder = build_embedder(SEARCH, settings=Settings(environment="qa"))
+
+    assert isinstance(embedder.instrument, InstrumentationSettings)
+    tracer = embedder.instrument.tracer
+    assert isinstance(tracer, Tracer)
+    assert tracer.resource.attributes[DEPLOYMENT_ENVIRONMENT_NAME] == "qa"
 
 
 def test_with_tracing_off_global_instrumentation_records_nothing() -> None:

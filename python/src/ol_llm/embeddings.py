@@ -306,7 +306,10 @@ def build_embedder(
     return Embedder(
         model,
         settings=shorter,
-        instrument=instrumentation_settings(use_case) or False,
+        instrument=instrumentation_settings(
+            use_case, None if settings is None else settings.environment
+        )
+        or False,
     )
 
 
