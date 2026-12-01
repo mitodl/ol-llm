@@ -9,6 +9,7 @@ import time
 import uuid
 import weakref
 from collections.abc import Generator, Mapping, Sequence
+from contextlib import contextmanager
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -27,7 +28,7 @@ from ol_llm import (
     trace_destinations,
     tracing,
 )
-from ol_llm.catalog import Catalog, CatalogEntry, load_catalog
+from ol_llm.catalog import CachedCheck, Catalog, CatalogEntry, load_catalog
 from ol_llm.experiments import configure_experiment_backend
 from ol_llm.models import build_agent, override_models
 from ol_llm.prompt_registry import configure_prompt_registry
@@ -444,6 +445,16 @@ def clear_policy_env(monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
 
 
+def fresh_checks(check: CachedCheck[Any]) -> Generator[None]:
+    """Check each test's use cases against the catalog it patches in.
+
+    For an autouse fixture: ``yield from fresh_checks(check_chat_model)``.
+    """
+    check.cache_clear()
+    yield
+    check.cache_clear()
+
+
 def record_sleeps(monkeypatch: pytest.MonkeyPatch, module: ModuleType) -> list[float]:
     """Replace ``module._sleep`` so backoff waits are recorded instead of slept."""
     recorded: list[float] = []
@@ -543,14 +554,19 @@ EMBEDDINGS_REPLY = {
 TOKEN_REPLY = {"access_token": "token", "expires_in": 300}
 # Hindsight's answer to a recall that finds nothing.
 RECALL_REPLY: dict[str, object] = {"results": []}
+DECISION_REPLY = {
+    "model": "laya",
+    "answers": {"done": {"type": "noul", "noul": 0.9}},
+    "usage": {"input_tokens": 1, "output_tokens": 1},
+}
 PRIMARY = "openai:gpt-4o-mini"
 # Not in the released catalog; the fixture adds it.
 GEMINI = "google:gemini-3.1-pro-preview"
 
 
 class KeepAliveProvider(BaseHTTPRequestHandler):
-    """Answers OpenAI Responses and embeddings, Gemini, Keycloak token requests, and
-    Hindsight recalls.
+    """Answers OpenAI Responses and embeddings, Gemini, Keycloak token requests,
+    Hindsight recalls, and System One decisions.
 
     Over persistent connections. Paths under ``/unavailable`` answer 503, so a
     chain falls back. Gemini's streaming endpoint answers with one server-sent
@@ -573,6 +589,8 @@ class KeepAliveProvider(BaseHTTPRequestHandler):
                 reply = EMBEDDINGS_REPLY
             elif self.path.endswith("/memories/recall"):
                 reply = RECALL_REPLY
+            elif self.path.endswith("/systemone"):
+                reply = DECISION_REPLY
             elif self.path.endswith("/token"):
                 reply = TOKEN_REPLY
             elif "generateContent" in self.path:
@@ -590,15 +608,24 @@ class KeepAliveProvider(BaseHTTPRequestHandler):
         pass
 
 
+@contextmanager
+def serving(handler: type[BaseHTTPRequestHandler]) -> Generator[str]:
+    """Serve ``handler`` on a local port and yield the server's URL."""
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    httpd.daemon_threads = True
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 @pytest.fixture
 def keepalive_url(provider_env: None) -> Generator[str]:  # noqa: ARG001
     """Serve ``KeepAliveProvider`` and return its base URL."""
-    server = ThreadingHTTPServer(("127.0.0.1", 0), KeepAliveProvider)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    yield f"http://127.0.0.1:{server.server_address[1]}"
-    server.shutdown()
-    server.server_close()
+    with serving(KeepAliveProvider) as url:
+        yield url
 
 
 @pytest.fixture(
@@ -730,22 +757,18 @@ def recording_opik(
     """
     received: list[tuple[str, bytes]] = []
     handler = type("Handler", (RecordingOpik,), {"received": received})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    monkeypatch.setattr(opik_destination, "_exporter", _REAL_EXPORTER)
-    # Set and restored here rather than by monkeypatch, which restores after the
-    # autouse ``exported`` fixture's flush has built the SDK's next client.
-    previous = os.environ["OPIK_URL_OVERRIDE"]
-    os.environ["OPIK_URL_OVERRIDE"] = f"http://127.0.0.1:{server.server_address[1]}/api"
-    # The SDK's client reads its URL when it is built.
-    reset_global_client()
-    yield received
-    os.environ["OPIK_URL_OVERRIDE"] = previous
-    tracing.reset()
-    reset_global_client()
-    server.shutdown()
-    server.server_close()
+    with serving(handler) as url:
+        monkeypatch.setattr(opik_destination, "_exporter", _REAL_EXPORTER)
+        # Set and restored here rather than by monkeypatch, which restores after
+        # the autouse ``exported`` fixture's flush has built the SDK's next client.
+        previous = os.environ["OPIK_URL_OVERRIDE"]
+        os.environ["OPIK_URL_OVERRIDE"] = f"{url}/api"
+        # The SDK's client reads its URL when it is built.
+        reset_global_client()
+        yield received
+        os.environ["OPIK_URL_OVERRIDE"] = previous
+        tracing.reset()
+        reset_global_client()
 
 
 @pytest.fixture
