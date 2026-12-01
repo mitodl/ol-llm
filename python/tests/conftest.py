@@ -55,6 +55,14 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
+LEARNER_TOKEN_CLAIMS = {
+    "sub": "0b7e1c52-9a52-4c43-8f0e-6a1f3f2f9d11",
+    "azp": "ol-learn-ai-client",
+    "sid": "session-1",
+}
+"""An exchanged learner token's claims: a Keycloak user id and the learner's
+session. A client-credentials token has a ``client_id`` claim and no ``sid``."""
+
 _PROMPTS = "/api/v1/private/prompts/versions"
 _ENVIRONMENTS = re.compile(rf"{_PROMPTS}/(?P<id>[^/]+)/environments")
 _WORKSPACE_ENVIRONMENTS = "/api/v1/private/environments"

@@ -76,24 +76,33 @@ def test_exchange_sends_the_standard_token_exchange_form() -> None:
     ]
 
 
+def refusal(status: int, error: str, description: str) -> httpx2.Response:
+    return httpx2.Response(
+        status, json={"error": error, "error_description": description}
+    )
+
+
+# The refusals Keycloak 26.8 sends for a standard token exchange: the token
+# endpoint's client authentication, then StandardTokenExchangeProvider and
+# AbstractTokenExchangeProvider.
 @pytest.mark.parametrize(
     ("response", "error"),
     [
+        # The session token: expired, its session ended, or its user disabled.
+        (refusal(400, "invalid_request", "Invalid token"), MemoryUnauthenticated),
+        # RFC 6750's code for the same; Keycloak does not send it here.
+        (refusal(400, "invalid_token", "Invalid token"), MemoryUnauthenticated),
+        # The exchange client's configuration.
         (
-            httpx2.Response(400, json={"error": "invalid_token"}),
-            MemoryUnauthenticated,
+            refusal(401, "invalid_client", "Invalid client credentials"),
+            MemoryRejected,
         ),
+        (refusal(400, "invalid_client", "Audience not found"), MemoryRejected),
+        (refusal(400, "invalid_scope", "Invalid scopes: x"), MemoryRejected),
         (
-            httpx2.Response(
-                400,
-                json={
-                    "error": "invalid_request",
-                    "error_description": "Client is not within the token audience",
-                },
-            ),
-            MemoryUnauthenticated,
+            refusal(403, "access_denied", "Client is not within the token audience"),
+            MemoryRejected,
         ),
-        (httpx2.Response(401, json={"error": "invalid_client"}), MemoryRejected),
         (httpx2.Response(503, text="maintenance"), MemoryUnavailable),
         (httpx2.Response(418, text="teapot"), MemoryRejected),
     ],
