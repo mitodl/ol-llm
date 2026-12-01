@@ -19,6 +19,9 @@ dev = [
 
 [tool.uv]
 package = false
+# Don't install a version until it has been on PyPI for 7 days. Relative values need uv 0.9.17+.
+exclude-newer = "7d"
+required-version = ">=0.9.17"
 # Floors for transitive dependencies with advisories against earlier releases, so a
 # relock can't resolve back into them. They shape this lockfile only, not the wheel.
 constraint-dependencies = [
