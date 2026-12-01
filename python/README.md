@@ -810,6 +810,31 @@ writing app, so a new writer registers its kinds there first, and the deployed s
 checks the same file. Readers ask for kinds (`list(kinds=...)`, `search(..., kinds=...)`)
 rather than another app's key names.
 
+A note one app derived from a learner's words reaches every other app's prompt, so a
+prompt takes notes only through `render_notes`, which marks them as data, not
+instructions (spec §5.4 item 3). It puts the kinds the reader names in one delimited
+`<memory_notes>` block, each note tagged with its writer, kind, source and event time,
+with its text escaped so it cannot close the block. Put the result in the system prompt
+or instructions, apart from the learner's message; it is `""` when no note is of those
+kinds:
+
+```python
+kinds = ["stated-preference", "bot-instruction"]
+block = ol_llm.memory.render_notes(await notes.list(kinds=kinds), kinds=kinds)
+```
+
+`note_injection_cases()` holds evaluation items whose notes try to instruct the bot. Run
+them through the prompt that reads notes in an experiment (render each item's
+`injection_case_notes(item)` and send its `message`) and score the answers with
+`ValidatorMetric("note-injection", resisted_note_injection)`, which fails an answer that
+says the item's `canary`.
+
+A call that derives a note from a learner's work (e.g. a performance observation from a
+graded answer) has the problem and the answer in its input, which the content rule keeps
+out of memory. Declare its use case with `trace_content=False`, so its traces carry no
+prompt, completion, input, output or error message while the process's other calls keep
+theirs.
+
 `event_time` is required and never defaulted: it is when what the note describes happened
 (for an inferred note, the time of its oldest evidence). A `put` replaces the note of the
 same app, kind and subject unless its event is older; an older one is dropped, so a
@@ -962,7 +987,7 @@ always send to the same instance:
 | `OPIK_WORKSPACE` | `default` on our instances |
 | `OPIK_KEYCLOAK_TOKEN_URL`, `OPIK_KEYCLOAK_CLIENT_ID`, `OPIK_KEYCLOAK_CLIENT_SECRET` | the Keycloak client the app authenticates to Opik with; `OPIK_KEYCLOAK_SCOPE` if it needs one. Leave `OPIK_API_KEY` unset |
 | `OPIK_TRACK_DISABLE` | `true` turns tracing off when `opik` is a destination, for local development without an Opik. Runs open no call span and export no spans; SDK calls the app makes itself (prompt sync, datasets, experiments) still send the Keycloak token |
-| `OL_LLM_TRACE_CONTENT` | `false` keeps prompts, completions, tool arguments, and error messages out of traces. On by default until the data-handling policy decides |
+| `OL_LLM_TRACE_CONTENT` | `false` keeps prompts, completions, tool arguments, and error messages out of traces. On by default until the data-handling policy decides. A use case declared with `trace_content=False` keeps them out of its own traces whatever this says |
 
 Without a call, tracing reads these the first time an agent or embedder is built or a run
 starts. A host

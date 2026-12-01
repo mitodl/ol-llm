@@ -89,6 +89,12 @@ class UseCase:
     :param cost_limit: dollar ceiling per run. Unset in phase one, where budgets
         are alerts only. PydanticAI only warns when it has no price for the model,
         so this enforces nothing for a model genai-prices does not price.
+    :param trace_content: ``False`` keeps this use case's prompts, completions,
+        tool arguments, call input and output, and error messages out of its
+        traces even when ``OL_LLM_TRACE_CONTENT`` is on, e.g. for a call whose
+        input holds a learner's answer to a graded problem (library spec §5.4
+        item 4). The spans keep their attribution, model, usage and error types.
+        ``True`` follows ``OL_LLM_TRACE_CONTENT``; it cannot turn content on.
     """
 
     app: str
@@ -103,6 +109,7 @@ class UseCase:
     output_retries: int = 1
     request_limit: int | None = 50
     cost_limit: Decimal | None = None
+    trace_content: bool = True
     _env_name: str = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:

@@ -177,7 +177,7 @@ class TracedCall:
             finally:
                 _current_call.reset(token)
             return
-        content = include_content()
+        content = include_content(self.use_case)
         inputs = (
             dict(inspect.signature(stand_in).bind(*args).arguments) if content else None
         )
@@ -374,7 +374,7 @@ def _embedding_span(call: TracedCall, texts: list[str]) -> Generator[Span | None
         attrs.REQUEST_MODEL: model_name,
         attrs.INPUTS_COUNT: len(texts),
     }
-    content = include_content()
+    content = include_content(call.use_case)
     if content:
         attributes[attrs.EMBEDDING_INPUTS] = json.dumps(texts)
     with provider.get_tracer("ol_llm").start_as_current_span(

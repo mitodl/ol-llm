@@ -1463,7 +1463,7 @@ def instrumentation_settings(
     """
     if (provider := tracer_provider(use_case.app, environment)) is None:
         return None
-    content = include_content()
+    content = include_content(use_case)
     return InstrumentationSettings(
         tracer_provider=provider,
         include_content=content,

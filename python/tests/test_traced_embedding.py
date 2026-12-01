@@ -119,6 +119,29 @@ def test_without_content_neither_the_texts_nor_the_output_are_recorded(
     assert attributes["gen_ai.usage.input_tokens"] == 7
 
 
+def test_a_use_case_without_trace_content_records_no_texts(
+    exported: InMemorySpanExporter,
+) -> None:
+    assert tracing.include_content()
+    private = UseCase(
+        app="mit-learn",
+        name="answer-embedding",
+        profile="batch",
+        model=MODEL,
+        trace_content=False,
+    )
+
+    with opik.record_traces_locally() as storage:
+        embed_two(private)
+        [trace] = storage.trace_trees
+    tracing.flush()
+
+    assert not trace.input
+    assert not trace.output
+    [span] = exported.get_finished_spans()
+    assert "inputs" not in (span.attributes or {})
+
+
 def test_the_callers_exception_passes_through_and_is_recorded(
     exported: InMemorySpanExporter,
 ) -> None:

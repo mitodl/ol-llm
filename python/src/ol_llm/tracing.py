@@ -14,7 +14,8 @@ names the app as ``service.name`` and ``Settings.environment`` as
 over OTLP from comet-ml/opik#9905 on.
 
 Configuration is the environment: ``OL_LLM_TRACE_DESTINATIONS`` names the
-destinations, ``OL_LLM_TRACE_CONTENT`` says whether traces carry content, and
+destinations, ``OL_LLM_TRACE_CONTENT`` says whether traces carry content (a use case's
+``trace_content=False`` turns it off for that use case alone), and
 ``OPIK_TRACK_DISABLE`` turns tracing off, as it turns off the Opik SDK. Our Opik
 sits behind Keycloak at APISIX, which validates a client-credentials JWT on every
 ``/api`` request; ``OPIK_KEYCLOAK_TOKEN_URL``, ``OPIK_KEYCLOAK_CLIENT_ID``,
@@ -55,6 +56,7 @@ from ol_llm.keycloak import (
     RequestsBearerAuth,
 )
 from ol_llm.loops import register_at_fork
+from ol_llm.policy import UseCase
 from ol_llm.settings import get_settings
 from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations import (
@@ -377,13 +379,16 @@ def _build_provider(app: str, environment: str, state: _Tracing) -> TracerProvid
     return provider
 
 
-def include_content() -> bool:
+def include_content(use_case: UseCase | None = None) -> bool:
     """Return whether traces carry prompts, completions, and tool arguments.
 
-    :returns: the configured value.
+    :param use_case: the call site; its ``trace_content=False`` turns content off
+        for its calls alone.
+    :returns: the configured value, and the use case's.
     :rtype: bool
     """
-    return _state().config.include_content
+    configured = _state().config.include_content
+    return configured and (use_case is None or use_case.trace_content)
 
 
 def flush(timeout_millis: int = 30_000) -> bool:
