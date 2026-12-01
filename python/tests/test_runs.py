@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
+import ol_llm.settings as settings_module
 import opik
 import pytest
 from conftest import (
@@ -33,11 +34,14 @@ from ol_llm import (
     run_sync,
     tracing,
 )
-from ol_llm.models import agent_over, build_agent, build_model
+from ol_llm.models import agent_over, build_agent, build_model, override_models
+from ol_llm.settings import Settings, configure
 from ol_llm.testing import tracing_disabled
+from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations.opik_destination import PROJECT_NAME
 from ol_llm.tracing import TracingConfig, configure_tracing
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
+from opentelemetry.sdk.trace import Tracer, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
     InMemorySpanExporter,
@@ -155,6 +159,78 @@ def test_model_spans_land_in_the_root_trace(exported: InMemorySpanExporter) -> N
     spans = exported.get_finished_spans()
     assert {span.name for span in spans} >= {"invoke_agent summary"}
     assert {(s.attributes or {}).get("opik.trace_id") for s in spans} == {trace.id}
+
+
+def test_model_spans_carry_the_environment_of_their_trace(
+    exported: InMemorySpanExporter,
+) -> None:
+    configure(Settings(environment="qa"))
+    agent = agent_for(SUMMARY, replying("a summary"))
+
+    with opik.record_traces_locally() as storage:
+        run_sync(agent, "summarize")
+        [trace] = storage.trace_trees
+    tracing.flush()
+
+    spans = exported.get_finished_spans()
+    assert "invoke_agent summary" in {span.name for span in spans}
+    assert any(span.name.startswith("chat ") for span in spans)
+    assert trace.environment == "qa"
+    assert {
+        span.resource.attributes.get(DEPLOYMENT_ENVIRONMENT_NAME) for span in spans
+    } == {"qa"}
+    # As the OTLP request carries it, where Opik reads it.
+    [resource_spans] = encode_spans(spans).resource_spans
+    assert {
+        attribute.key: attribute.value.string_value
+        for attribute in resource_spans.resource.attributes
+    }[DEPLOYMENT_ENVIRONMENT_NAME] == "qa"
+
+
+def test_an_agent_built_after_reconfiguring_traces_the_new_environment(
+    exported: InMemorySpanExporter,
+) -> None:
+    environments: dict[str, str] = {}
+    for environment in ("qa", "production"):
+        configure(Settings(environment=environment))
+        with opik.record_traces_locally() as storage:
+            run_sync(agent_for(SUMMARY, replying("a summary")), "summarize")
+            [trace] = storage.trace_trees
+        environments[trace.id] = trace.environment
+    tracing.flush()
+
+    spans = exported.get_finished_spans()
+    assert set(environments.values()) == {"qa", "production"}
+    assert {
+        (
+            (span.attributes or {})["opik.trace_id"],
+            span.resource.attributes.get(DEPLOYMENT_ENVIRONMENT_NAME),
+        )
+        for span in spans
+    } == set(environments.items())
+
+
+@pytest.mark.parametrize("via_model", [False, True])
+def test_explicit_settings_name_the_environment_without_configured_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    via_model: bool,  # noqa: FBT001
+) -> None:
+    monkeypatch.setattr(settings_module, "_settings", None)
+    settings = Settings(environment="qa")
+
+    with override_models(replying("ok")):
+        agent = (
+            agent_over(build_model(SUMMARY, settings=settings))
+            if via_model
+            else build_agent(SUMMARY, settings=settings)
+        )
+
+    [capability] = [
+        c for c in agent.root_capability.capabilities if isinstance(c, Instrumentation)
+    ]
+    tracer = capability.settings.tracer
+    assert isinstance(tracer, Tracer)
+    assert tracer.resource.attributes[DEPLOYMENT_ENVIRONMENT_NAME] == "qa"
 
 
 def test_the_user_id_reaches_the_provider() -> None:

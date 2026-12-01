@@ -1,4 +1,4 @@
-"""Every OpenTelemetry attribute name ol-llm sets on a span (library spec §8.2).
+"""Every OpenTelemetry attribute name ol-llm sets on a span or its resource (spec §8.2).
 
 The OTel GenAI conventions are Development status (open-telemetry/
 semantic-conventions-genai has no release), so their names live here and nowhere
@@ -6,6 +6,11 @@ else. ``gen_ai.*`` is used where the conventions define a field; the §4
 attribution fields and everything else ol-llm records go under ``ol.``. A trace
 destination maps these to its backend's own names, e.g. Opik's ``opik.metadata.*``.
 """
+
+DEPLOYMENT_ENVIRONMENT_NAME = "deployment.environment.name"
+"""``Settings.environment``, on the tracer provider's resource rather than each span.
+OpenTelemetry's own constant for it is incubating; ``opentelemetry.sdk.resources``
+has only the deprecated ``deployment.environment``."""
 
 OL_PREFIX = "ol."
 """Every ol-llm attribute that is not a GenAI convention starts with this."""

@@ -6,18 +6,21 @@ attributes its ``OpenTelemetryMapper`` reads: each span's project as
 ``opik.trace_id``, ``opik.span_id`` and ``opik.parent_span_id``, ``ol.tags`` as
 ``opik.tags``, and every other ``ol.*`` attribute as ``opik.metadata.*``, since
 Opik files an attribute it has no rule for as the span's input. Other destinations
-get the spans unmapped: the mapping is applied to a copy as each span ends.
+get the spans unmapped: the mapping is applied to a copy as each span ends. A
+span's environment comes from the provider's ``deployment.environment.name``
+resource attribute, which Opik reads from comet-ml/opik#9905 on; an Opik before it
+leaves the environment of a span sent over OTLP empty.
 
 What OTLP cannot carry goes through the SDK, here and nowhere else (verified
 against the Opik 2.2.143 backend source; see the library spec §4.1 and §8.3):
 
 - The call span becomes Opik's own trace and root span, through the SDK's tracker,
-  so they carry Opik's native ``environment`` (no OTLP rule sets it), and a
-  caller's ``@opik.track`` function, a ``@track`` function inside a run, and the
-  LangChain tracer nest as they always have. The call span is not also sent over
-  OTLP. A call inside a caller's ``@opik.track`` is a span of the caller's trace,
-  in the caller's project; its tags, thread, prompt links, and degraded marking go
-  on the caller's trace.
+  so they carry Opik's native ``environment`` (an Opik before comet-ml/opik#9905
+  reads none from OTLP), and a caller's ``@opik.track`` function, a ``@track``
+  function inside a run, and the LangChain tracer nest as they always have. The
+  call span is not also sent over OTLP. A call inside a caller's ``@opik.track`` is
+  a span of the caller's trace, in the caller's project; its tags, thread, prompt
+  links, and degraded marking go on the caller's trace.
 - Every other span is stamped with the Opik ids of its parent: an ol-llm span's,
   else the SDK context's current span (a caller's ``@opik.track``).
 - LangChain runs are recorded by Opik's LangChain tracer (``opik_langchain``).
