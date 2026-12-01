@@ -587,17 +587,22 @@ class _Notes:
                 best[ident.id] = (
                     None if result.scores is None else float(result.scores.final)
                 )
-            if len(best) == limit:
-                break
-        notes = await asyncio.gather(
-            *(self._units("search", stored_id) for stored_id in best)
-        )
-        # A note deleted between the recall and the read is left out.
-        return [
-            dataclasses.replace(note, score=score)
-            for score, units in zip(best.values(), notes, strict=True)
-            for note in _notes(units or [])
-        ]
+        # A document that reads as no note (deleted since the recall, or holding
+        # only units no app wrote) gives its place to the next candidate, so read
+        # them best first, as many at a time as the limit still wants.
+        ranked = [*best.items()]
+        found: builtins.list[Note] = []
+        while ranked and len(found) < limit:
+            batch, ranked = ranked[: limit - len(found)], ranked[limit - len(found) :]
+            read = await asyncio.gather(
+                *(self._units("search", stored_id) for stored_id, _ in batch)
+            )
+            found.extend(
+                dataclasses.replace(note, score=score)
+                for (_, score), units in zip(batch, read, strict=True)
+                for note in _notes(units or [])
+            )
+        return found
 
     async def delete(self, kind: str, *, subject: str | None = None) -> None:
         await self._api.send(

@@ -706,7 +706,9 @@ def test_a_unit_no_app_wrote_is_skipped_and_logged_without_its_text(
     notes = learner_notes(service)
 
     assert [n.kind for n in run(notes.list())] == ["goal"]
-    assert [n.kind for n in run(notes.search("anything"))] == ["goal"]
+    # Recall ranks the stray first. Where only the read finds it is not a note
+    # (no chunk index), a search for one note goes on to the next candidate.
+    assert [n.kind for n in run(notes.search("anything", limit=1))] == ["goal"]
     assert str(stray["id"]) in caplog.text
     assert "secret text" not in caplog.text
 
