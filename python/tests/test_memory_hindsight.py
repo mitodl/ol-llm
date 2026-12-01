@@ -355,13 +355,15 @@ def test_get_of_a_missing_note_is_not_found() -> None:
     assert raised.value.operation == "get"
 
 
-def by_document(**units: list[dict[str, object]]) -> Reply:
-    """Answer a units listing with the units of the document it asks for, or all."""
+def by_document(*units: dict[str, object]) -> Reply:
+    """Answer a units listing with the units of the document it asks for, or all.
+
+    A unit with no document id is listed only when no document is asked for.
+    """
 
     def answer(request: httpx2.Request) -> httpx2.Response:
-        if (document_id := request.url.params.get("document_id")) is None:
-            return page(*[u for listed in units.values() for u in listed])
-        return page(*units.get(document_id, []))
+        wanted = request.url.params.get("document_id")
+        return page(*[u for u in units if wanted in {None, u.get("document_id")}])
 
     return answer
 
@@ -389,7 +391,7 @@ def test_search_recalls_within_the_budget_and_keeps_the_limit() -> None:
         .on(
             "GET",
             f"{BANK}/memories/list",
-            by_document(**{f"learn-ai.n{i}": [results[i]] for i in range(4)}),
+            by_document(*results),
         )
     )
     found = run(learner_notes(service).search("notes", limit=2))
@@ -426,9 +428,7 @@ def test_a_chunked_note_is_read_whole_in_chunk_order() -> None:
         chunk("learn-ai.essay", "Part one.", 0, metadata={"source": "chat"}),
         chunk("learn-ai.essay", "Part two.", 1),
     ]
-    service = Service().on(
-        "GET", f"{BANK}/memories/list", by_document(**{"learn-ai.essay": chunks})
-    )
+    service = Service().on("GET", f"{BANK}/memories/list", by_document(*chunks))
     notes = learner_notes(service)
     whole = "Part one.\nPart two.\nPart three."
 
@@ -453,12 +453,7 @@ def test_search_returns_each_note_once_whole_with_its_best_score() -> None:
         .on(
             "GET",
             f"{BANK}/memories/list",
-            by_document(
-                **{
-                    "learn-ai.essay": [results[0], results[2]],
-                    "mit-learn.goal": [results[1]],
-                }
-            ),
+            by_document(*results[:3]),
         )
     )
     found = run(learner_notes(service).search("essay", limit=2))
@@ -679,16 +674,9 @@ def test_a_unit_no_app_wrote_is_skipped_and_logged_without_its_text(
     stray: dict[str, object], caplog: pytest.LogCaptureFixture
 ) -> None:
     kept = unit("mit-learn.goal", "A certificate.")
-
-    def listing(request: httpx2.Request) -> httpx2.Response:
-        wanted = request.url.params.get("document_id")
-        return page(
-            *[u for u in (stray, kept) if wanted in {None, u.get("document_id")}]
-        )
-
     service = (
         Service()
-        .on("GET", f"{BANK}/memories/list", listing)
+        .on("GET", f"{BANK}/memories/list", by_document(stray, kept))
         .on(
             "POST",
             f"{BANK}/memories/recall",
