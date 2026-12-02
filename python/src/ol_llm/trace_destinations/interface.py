@@ -187,6 +187,44 @@ class CallTrace:
 
 
 @dataclass(frozen=True, kw_only=True)
+class TraceRef:
+    """The trace a call's feedback goes on, in the destination that recorded it.
+
+    Plain values, so a caller can keep it beside what the call produced, e.g. in a
+    chat checkpoint's metadata as ``dataclasses.asdict(ref)``, and rebuild it with
+    ``TraceRef(**stored)`` when the feedback arrives, in any process.
+
+    :param destination: the name of the destination that recorded the trace, as
+        ``OL_LLM_TRACE_DESTINATIONS`` names it, e.g. ``opik``. Feedback goes only
+        to it.
+    :param trace_id: the destination's id for the trace.
+    :param project: the project the trace is filed under.
+    :param content: whether the call recorded content, so a score's reason may go
+        on the trace. False when its use case, or a call it ran inside, keeps
+        content out.
+    """
+
+    destination: str
+    trace_id: str
+    project: str
+    content: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class FeedbackScore:
+    """A score someone gave a call's result, e.g. a learner's rating of a reply.
+
+    :param name: what is scored, e.g. ``user-rating``.
+    :param value: the score, e.g. 1 for a like and 0 for a dislike.
+    :param reason: why, e.g. the learner's comment; ``None`` without one.
+    """
+
+    name: str
+    value: float
+    reason: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class DestinationSettings:
     """What a destination is built from.
 
@@ -277,6 +315,35 @@ class TraceDestination(ABC):
         :param graph: the LangGraph graph, for a backend that shows it.
         """
         yield ()
+
+    def trace_ref(
+        self,
+        call: CallTrace,  # noqa: ARG002
+        *,
+        destination: str,  # noqa: ARG002
+    ) -> TraceRef | None:
+        """Return the trace in this destination that feedback on the call goes on.
+
+        When more than one configured destination names a trace, the call's
+        feedback goes to the first.
+
+        :param call: the call, entered.
+        :param destination: the name this destination is configured under, for the
+            ref.
+        :returns: the trace, or ``None`` when this destination takes no feedback
+            or named no trace for the call.
+        :rtype: TraceRef | None
+        """
+        return None
+
+    def log_feedback(self, trace: TraceRef, score: FeedbackScore) -> None:  # noqa: B027
+        """Record a score on a trace this destination named with ``trace_ref``.
+
+        A no-op by default: a destination that names no traces takes no feedback.
+
+        :param trace: the trace.
+        :param score: the score.
+        """
 
     def flush(self, timeout_millis: int) -> bool:  # noqa: ARG002
         """Send what the destination buffers outside its span processors.

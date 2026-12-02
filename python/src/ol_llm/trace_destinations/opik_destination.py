@@ -61,7 +61,7 @@ from opik.decorator import error_info_collector
 from opik.decorator.arguments_helpers import TrackOptions
 from opik.decorator.tracker import OpikTrackDecorator
 from opik.hooks import HttpxClientHook, add_httpx_client_hook
-from opik.types import ErrorInfoDict
+from opik.types import BatchFeedbackScoreDict, ErrorInfoDict
 
 from ol_llm import trace_attributes as attrs
 from ol_llm.attribution import degraded_metadata
@@ -71,7 +71,9 @@ from ol_llm.policy import UseCase
 from ol_llm.trace_destinations.interface import (
     CallTrace,
     DestinationSettings,
+    FeedbackScore,
     TraceDestination,
+    TraceRef,
     copy_span,
     error_frames,
 )
@@ -237,6 +239,8 @@ class _OpikIds:
     :param parent_span_id: its parent's Opik id, ``None`` at the top of a trace.
     :param project: the trace's project; ``None`` files it under the app's.
     :param bridged: the call span, which the SDK sends as Opik's own span.
+    :param local_trace: the trace's data is in this process, so ``project`` is the
+        trace's; under distributed headers it is the local span's.
     """
 
     trace_id: str | None = None
@@ -244,6 +248,7 @@ class _OpikIds:
     parent_span_id: str | None = None
     project: str | None = None
     bridged: bool = False
+    local_trace: bool = False
 
 
 _lock = threading.Lock()
@@ -485,6 +490,7 @@ class OpikDestination(TraceDestination):
                 span_id=top.id if top else None,
                 project=project or self.default_project,
                 bridged=True,
+                local_trace=trace is not None,
             )
 
     @staticmethod
@@ -519,6 +525,39 @@ class OpikDestination(TraceDestination):
             callbacks
         ):
             yield callbacks
+
+    def trace_ref(self, call: CallTrace, *, destination: str) -> TraceRef | None:
+        """Return the Opik trace the call's span is in.
+
+        The call's own trace, or a caller's (``@opik.track``) it is a span of.
+        None when the SDK recorded nothing for the call, and under a span from
+        distributed headers, whose trace is another process's and may be filed
+        under a project this one does not know.
+        """
+        with _lock:
+            ids = _ids.get(call.span.get_span_context().span_id)
+        if ids is None or ids.trace_id is None or not ids.local_trace:
+            return None
+        return TraceRef(
+            destination=destination,
+            trace_id=ids.trace_id,
+            project=ids.project or self.default_project,
+            content=call.content,
+        )
+
+    def log_feedback(self, trace: TraceRef, score: FeedbackScore) -> None:
+        """Log the score as a feedback score on the trace, in its project."""
+        global_client().log_traces_feedback_scores(
+            scores=[
+                BatchFeedbackScoreDict(
+                    id=trace.trace_id,
+                    name=score.name,
+                    value=score.value,
+                    reason=score.reason,
+                    project_name=trace.project,
+                )
+            ]
+        )
 
 
 def export_timeout_seconds() -> float:
