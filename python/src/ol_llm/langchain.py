@@ -52,7 +52,7 @@ from ol_llm.policy import CallPolicy, UseCase, resolve_policy
 from ol_llm.retries import RetryBudget, classify_http_failure
 from ol_llm.trace_destinations import TraceRef
 from ol_llm.traces import TracedCall, TraceOutput
-from ol_llm.tracing import current_call, destinations, enabled
+from ol_llm.tracing import current_call, destinations, enabled, named_destinations
 
 # Patched in tests so retries do not wait.
 _sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep
@@ -449,8 +449,9 @@ def traced_chat(
             trace = next(
                 (
                     ref
-                    for destination in destinations()
-                    if (ref := destination.trace_ref(entered)) is not None
+                    for name, destination in named_destinations().items()
+                    if (ref := destination.trace_ref(entered, destination=name))
+                    is not None
                 ),
                 None,
             )

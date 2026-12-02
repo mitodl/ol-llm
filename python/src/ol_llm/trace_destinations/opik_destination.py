@@ -526,7 +526,7 @@ class OpikDestination(TraceDestination):
         ):
             yield callbacks
 
-    def trace_ref(self, call: CallTrace) -> TraceRef | None:
+    def trace_ref(self, call: CallTrace, *, destination: str) -> TraceRef | None:
         """Return the Opik trace the call's span is in.
 
         The call's own trace, or a caller's (``@opik.track``) it is a span of.
@@ -539,6 +539,7 @@ class OpikDestination(TraceDestination):
         if ids is None or ids.trace_id is None or not ids.local_trace:
             return None
         return TraceRef(
+            destination=destination,
             trace_id=ids.trace_id,
             project=ids.project or self.default_project,
             content=call.content,

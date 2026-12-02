@@ -425,8 +425,8 @@ root trace's; a cut-off chat span still names its model, without usage. The next
 in the same task opens a trace of its own. Without
 `OL_LLM_TRACE_CONTENT`, no span keeps its input or output and an error keeps its type and frames.
 
-`chat.trace` is the trace feedback on the turn goes on, as an `ol_llm.TraceRef`: the Opik
-trace id, the project it is filed under (the caller's when the turn runs inside its own
+`chat.trace` is the trace feedback on the turn goes on, as an `ol_llm.TraceRef`: the
+destination that recorded it (`opik`), the Opik trace id, the project it is filed under (the caller's when the turn runs inside its own
 `@opik.track`), and whether the turn recorded content. It is `None` when the turn is not
 traced, and under a span from distributed headers, whose trace another process holds. Keep it
 with the turn, e.g. in the checkpoint's metadata as `dataclasses.asdict(chat.trace)`, and when
@@ -441,7 +441,9 @@ ol_llm.tracing.log_feedback(
 )
 ```
 
-It records nothing when calls are not traced. The reason is content, so it is dropped when the
+Only the destination that recorded the trace gets the score, so the recording process needs
+it in `OL_LLM_TRACE_DESTINATIONS` too; without it the score is dropped with a warning. It
+records nothing when calls are not traced. The reason is content, so it is dropped when the
 turn kept content out of its trace (its use case's `trace_content=False`, or a call it ran
 inside) or the recording process has `OL_LLM_TRACE_CONTENT=false`. The score is sent in the
 background, like the trace, so a short-lived process (e.g. a Celery task in a worker that

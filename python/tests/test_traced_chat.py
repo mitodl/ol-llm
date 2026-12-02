@@ -174,17 +174,26 @@ def agent_graph(model: BaseChatModel) -> RunnableLambda[str, str]:
     return RunnableLambda(agent, name="agent")
 
 
-def chat(
+def turn(
     model: BaseChatModel | None = None,
     use_case: UseCase = TUTOR,
     **kwargs: Any,  # noqa: ANN401
-) -> str:
+) -> tuple[str, TraceRef | None]:
+    """Run one chat turn; return the reply and the trace it names for feedback."""
     with traced_chat(use_case, "ping", attribution=ATTRIBUTION, **kwargs) as traced:
         reply = agent_graph(model or Replies()).invoke(
             "ping", {"callbacks": [*traced.callbacks]}
         )
         traced.record(reply)
-    return reply
+    return reply, traced.trace
+
+
+def chat(
+    model: BaseChatModel | None = None,
+    use_case: UseCase = TUTOR,
+    **kwargs: Any,  # noqa: ANN401
+) -> str:
+    return turn(model, use_case, **kwargs)[0]
 
 
 def streaming_graph(model: BaseChatModel) -> Runnable[str, BaseMessage]:
@@ -427,10 +436,11 @@ def test_with_tracing_off_nothing_is_recorded() -> None:
 
 def test_with_tracing_disabled_at_runtime_nothing_is_recorded() -> None:
     with opik.record_traces_locally() as storage, tracing_disabled():
-        chat()
+        _, ref = turn()
         traces = storage.trace_trees
 
     assert traces == []
+    assert ref is None
 
 
 def test_an_unlisted_model_is_traced_tagged_and_warned_about_once(
@@ -840,12 +850,7 @@ def test_a_cached_reply_carries_the_usage_opik_prices_its_provider_from(
 
 
 def chat_trace(use_case: UseCase = TUTOR) -> TraceRef | None:
-    """Run one chat turn and return the trace it names for feedback."""
-    with traced_chat(use_case, "ping", attribution=ATTRIBUTION) as traced:
-        traced.record(
-            agent_graph(Replies()).invoke("ping", {"callbacks": [*traced.callbacks]})
-        )
-    return traced.trace
+    return turn(use_case=use_case)[1]
 
 
 @pytest.fixture
@@ -868,7 +873,9 @@ def test_the_chat_names_its_opik_trace_and_project_for_feedback() -> None:
         ref = chat_trace()
         [trace] = storage.trace_trees
 
-    assert ref == TraceRef(trace_id=trace.id, project="learn-ai", content=True)
+    assert ref == TraceRef(
+        destination="opik", trace_id=trace.id, project="learn-ai", content=True
+    )
     assert ref is not None
     # What a caller keeps with the turn, and rebuilds when the feedback arrives.
     assert TraceRef(**dataclasses.asdict(ref)) == ref
@@ -907,7 +914,9 @@ def test_feedback_on_a_chat_inside_a_tracked_function_goes_to_the_callers_trace(
         [trace] = storage.trace_trees
 
     assert trace.name == "caller"
-    assert ref == TraceRef(trace_id=trace.id, project="caller-project", content=True)
+    assert ref == TraceRef(
+        destination="opik", trace_id=trace.id, project="caller-project", content=True
+    )
     [score] = trace.feedback_scores
     assert score.name == "user-rating"
     [sent] = sent_scores
@@ -969,12 +978,6 @@ def test_a_chat_under_distributed_headers_names_no_trace() -> None:
         assert downstream(opik_distributed_trace_headers=headers) is None  # type: ignore[call-arg]
 
 
-def test_a_chat_with_opik_tracing_paused_names_no_trace() -> None:
-    with tracing_disabled(), opik.record_traces_locally() as storage:
-        assert chat_trace() is None
-        assert storage.trace_trees == []
-
-
 def test_a_chat_with_only_the_memory_destination_names_no_trace() -> None:
     configure_tracing(TracingConfig(destinations=("memory",)))
     assert chat_trace() is None
@@ -985,7 +988,20 @@ def test_a_chat_with_tracing_off_names_no_trace() -> None:
     assert chat_trace() is None
 
 
-STORED = TraceRef(trace_id="trace-1", project="learn-ai", content=True)
+STORED = TraceRef(
+    destination="opik", trace_id="trace-1", project="learn-ai", content=True
+)
+
+
+def test_feedback_records_nothing_without_the_destination_that_named_the_trace(
+    sent_scores: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+) -> None:
+    # E.g. a worker configured with another destination than the chat process.
+    elsewhere = dataclasses.replace(STORED, destination="elsewhere")
+    with caplog.at_level(logging.WARNING):
+        tracing.log_feedback(elsewhere, "user-rating", 1.0, reason="clear answer")
+    assert sent_scores == []
+    assert "trace destination 'elsewhere'" in caplog.text
 
 
 def test_feedback_records_nothing_with_tracing_off(

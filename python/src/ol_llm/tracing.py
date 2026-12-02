@@ -33,12 +33,14 @@ whose pooled sockets the parent still uses. OpenTelemetry restarts its own batch
 thread in the child.
 """
 
+import logging
 import os
 import threading
 import weakref
 from collections.abc import Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
@@ -68,7 +70,7 @@ from ol_llm.trace_destinations import (
     FeedbackScore,
     TraceDestination,
     TraceRef,
-    build_destinations,
+    build_named_destinations,
     tracing_disabled,
 )
 from ol_llm.trace_destinations.interface import parse_bool, strip_content
@@ -95,10 +97,13 @@ __all__ = [
     "get_tracing_config",
     "include_content",
     "log_feedback",
+    "named_destinations",
     "opik_client",
     "reset",
     "tracer_provider",
 ]
+
+logger = logging.getLogger(__name__)
 
 _ENV_PREFIX = "OPIK_KEYCLOAK"
 _CONTENT_ENV = "OL_LLM_TRACE_CONTENT"
@@ -212,10 +217,14 @@ class ActiveSampler(Sampler):
 class _Tracing:
     config: TracingConfig
     tokens: KeycloakTokens | None
-    destinations: tuple[TraceDestination, ...]
+    named: dict[str, TraceDestination]
     providers: dict[tuple[str, str], TracerProvider] = field(default_factory=dict)
     used: bool = False
     sdk_client_used: bool = False
+
+    @property
+    def destinations(self) -> tuple[TraceDestination, ...]:
+        return tuple(self.named.values())
 
     def close(self) -> None:
         for provider in self.providers.values():
@@ -266,10 +275,10 @@ def configure_tracing(config: TracingConfig | None = None) -> None:
 
 def _start(config: TracingConfig) -> _Tracing:
     tokens = KeycloakTokens(config.keycloak) if config.keycloak else None
-    destinations = build_destinations(
+    named = build_named_destinations(
         config.destinations, DestinationSettings(environ=os.environ, tokens=tokens)
     )
-    return _Tracing(config=config, tokens=tokens, destinations=destinations)
+    return _Tracing(config=config, tokens=tokens, named=named)
 
 
 def _state() -> _Tracing:
@@ -332,6 +341,15 @@ def destinations() -> tuple[TraceDestination, ...]:
     :rtype: tuple[TraceDestination, ...]
     """
     return _state().destinations
+
+
+def named_destinations() -> Mapping[str, TraceDestination]:
+    """Return the configured trace destinations by the names they are configured as.
+
+    :returns: each destination, under its name, in configured order.
+    :rtype: Mapping[str, TraceDestination]
+    """
+    return MappingProxyType(_state().named)
 
 
 def active() -> bool:
@@ -488,8 +506,10 @@ def log_feedback(
     """Record a score on a call's trace, e.g. a learner's rating of a chat reply.
 
     ``trace`` is the ``ChatTrace.trace`` the call yielded, kept until the feedback
-    arrives (e.g. ``TraceRef(**stored)``). The destination that named the trace
-    records it; nothing is recorded when calls are not traced (``active``). The
+    arrives (e.g. ``TraceRef(**stored)``). Only the destination that named the
+    trace records it, so nothing is recorded (and a warning is logged) when this
+    process has no destination by that name, and nothing when calls are not traced
+    (``active``). The
     reason is content (a learner's comment), so it is left out when the call kept
     content out of its trace or this process's ``include_content`` is false. Sent
     in the background: call ``flush`` before a short-lived process exits.
@@ -501,12 +521,19 @@ def log_feedback(
     """
     if not active():
         return
+    if (destination := named_destinations().get(trace.destination)) is None:
+        logger.warning(
+            "Feedback %r is not recorded: trace destination %r, which named the "
+            "trace, is not configured in this process",
+            name,
+            trace.destination,
+        )
+        return
     keep_reason = trace.content and include_content()
     score = FeedbackScore(
         name=name, value=value, reason=reason if keep_reason else None
     )
-    for destination in destinations():
-        destination.log_feedback(trace, score)
+    destination.log_feedback(trace, score)
 
 
 def flush(timeout_millis: int = 30_000) -> bool:

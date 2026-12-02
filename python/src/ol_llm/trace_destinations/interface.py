@@ -194,6 +194,9 @@ class TraceRef:
     chat checkpoint's metadata as ``dataclasses.asdict(ref)``, and rebuild it with
     ``TraceRef(**stored)`` when the feedback arrives, in any process.
 
+    :param destination: the name of the destination that recorded the trace, as
+        ``OL_LLM_TRACE_DESTINATIONS`` names it, e.g. ``opik``. Feedback goes only
+        to it.
     :param trace_id: the destination's id for the trace.
     :param project: the project the trace is filed under.
     :param content: whether the call recorded content, so a score's reason may go
@@ -201,6 +204,7 @@ class TraceRef:
         content out.
     """
 
+    destination: str
     trace_id: str
     project: str
     content: bool
@@ -312,13 +316,20 @@ class TraceDestination(ABC):
         """
         yield ()
 
-    def trace_ref(self, call: CallTrace) -> TraceRef | None:  # noqa: ARG002
+    def trace_ref(
+        self,
+        call: CallTrace,  # noqa: ARG002
+        *,
+        destination: str,  # noqa: ARG002
+    ) -> TraceRef | None:
         """Return the trace in this destination that feedback on the call goes on.
 
-        ``log_feedback`` sends a score to every destination, so at most one
-        configured destination may name traces.
+        When more than one configured destination names a trace, the call's
+        feedback goes to the first.
 
         :param call: the call, entered.
+        :param destination: the name this destination is configured under, for the
+            ref.
         :returns: the trace, or ``None`` when this destination takes no feedback
             or named no trace for the call.
         :rtype: TraceRef | None

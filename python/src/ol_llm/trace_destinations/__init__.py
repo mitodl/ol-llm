@@ -39,6 +39,7 @@ __all__ = [
     "TraceDestination",
     "TraceRef",
     "build_destinations",
+    "build_named_destinations",
     "error_frames",
     "register_trace_destination",
     "tracing_disabled",
@@ -111,8 +112,24 @@ def build_destinations(
     :rtype: tuple[TraceDestination, ...]
     :raises ValueError: if a name names no destination.
     """
-    built = []
+    return tuple(build_named_destinations(names, settings).values())
+
+
+def build_named_destinations(
+    names: Sequence[str], settings: DestinationSettings
+) -> dict[str, TraceDestination]:
+    """Build the named destinations, as ``build_destinations`` does, by name.
+
+    :param names: the destinations' names.
+    :param settings: what each is built from.
+    :returns: each destination built, under its name, in order.
+    :rtype: dict[str, TraceDestination]
+    :raises ValueError: if a name names no destination.
+    """
+    built: dict[str, TraceDestination] = {}
     for name in names:
+        if name in built:
+            continue
         factory = _destinations.get(name)
         if isinstance(factory, type) and issubclass(factory, TraceDestination):
             reason = factory.unconfigured(settings.environ)
@@ -127,5 +144,5 @@ def build_destinations(
                         reason,
                     )
                 continue
-        built.append(factory(settings))
-    return tuple(built)
+        built[name] = factory(settings)
+    return built
