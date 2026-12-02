@@ -65,7 +65,9 @@ from ol_llm.trace_destinations import (
     DEFAULT_DESTINATIONS,
     CallTrace,
     DestinationSettings,
+    FeedbackScore,
     TraceDestination,
+    TraceRef,
     build_destinations,
     tracing_disabled,
 )
@@ -92,6 +94,7 @@ __all__ = [
     "flush",
     "get_tracing_config",
     "include_content",
+    "log_feedback",
     "opik_client",
     "reset",
     "tracer_provider",
@@ -477,6 +480,33 @@ def include_content(use_case: UseCase | None = None) -> bool:
     """
     configured = _state().config.include_content
     return configured and (use_case is None or use_case.trace_content)
+
+
+def log_feedback(
+    trace: TraceRef, name: str, value: float, *, reason: str | None = None
+) -> None:
+    """Record a score on a call's trace, e.g. a learner's rating of a chat reply.
+
+    ``trace`` is the ``ChatTrace.trace`` the call yielded, kept until the feedback
+    arrives (e.g. ``TraceRef(**stored)``). The destination that named the trace
+    records it; nothing is recorded when calls are not traced (``active``). The
+    reason is content (a learner's comment), so it is left out when the call kept
+    content out of its trace or this process's ``include_content`` is false. Sent
+    in the background: call ``flush`` before a short-lived process exits.
+
+    :param trace: the trace.
+    :param name: what is scored, e.g. ``user-rating``.
+    :param value: the score, e.g. 1 for a like and 0 for a dislike.
+    :param reason: why, e.g. the learner's comment.
+    """
+    if not active():
+        return
+    keep_reason = trace.content and include_content()
+    score = FeedbackScore(
+        name=name, value=value, reason=reason if keep_reason else None
+    )
+    for destination in destinations():
+        destination.log_feedback(trace, score)
 
 
 def flush(timeout_millis: int = 30_000) -> bool:

@@ -17,7 +17,9 @@ from ol_llm.plugins import NamedFactories
 from ol_llm.trace_destinations.interface import (
     CallTrace,
     DestinationSettings,
+    FeedbackScore,
     TraceDestination,
+    TraceRef,
     error_frames,
 )
 from ol_llm.trace_destinations.memory import MemoryDestination
@@ -30,10 +32,12 @@ __all__ = [
     "CallTrace",
     "DestinationFactory",
     "DestinationSettings",
+    "FeedbackScore",
     "MemoryDestination",
     "OpikDestination",
     "OtlpDestination",
     "TraceDestination",
+    "TraceRef",
     "build_destinations",
     "error_frames",
     "register_trace_destination",
