@@ -165,7 +165,7 @@ class MemoryExperimentBackend(ExperimentBackend):
         return result
 
     def read_experiment(self, experiment_id: str) -> ExperimentResult:
-        """Return the experiment with its successful scores, as Opik keeps them."""
+        """Return the experiment with the scores Opik keeps: all but failed ones."""
         result = self.experiments[experiment_id].result
         if len(result.items) > MAX_EXPERIMENT_ITEMS:
             msg = (
@@ -266,5 +266,6 @@ def _means(result: ExperimentResult) -> dict[str, float]:
     values: dict[str, list[float]] = {}
     for item in result.items:
         for score in item.scores:
-            values.setdefault(score.name, []).append(score.value)
+            if not score.not_applicable:
+                values.setdefault(score.name, []).append(score.value)
     return {name: sum(found) / len(found) for name, found in values.items()}

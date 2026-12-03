@@ -44,6 +44,7 @@ from ol_llm.evaluation import (
     seed_dataset,
 )
 from ol_llm.experiments import MAX_EXPERIMENT_ITEMS
+from ol_llm.experiments.opik_backend import _OpikMetric
 from ol_llm.models import PolicyModel, override_models, shared_model
 from ol_llm.prompts import ManagedPrompt
 from ol_llm.runs import complete_sync
@@ -559,6 +560,62 @@ def test_an_app_metrics_llm_error_is_a_failed_score(
     assert judged.reason == "the judge raised LLMUnavailable"
 
 
+class NeedsContext(Metric):
+    """An app metric that does not apply to an answer with no context."""
+
+    def __init__(self) -> None:
+        super().__init__("context_metric", track=False)
+
+    def score(self, input: str, **_: object) -> Score:  # type: ignore[override]  # noqa: A002
+        if input == FILTERED:
+            return Score(
+                name=self.name, value=0.0, not_applicable=True, reason="no context"
+            )
+        return Score(name=self.name, value=0.8)
+
+
+@ON_OPIKS_ENGINE
+def test_opik_records_a_not_applicable_score_apart_from_the_metric(
+    production_prompt: ManagedPrompt[TextTemplate],
+) -> None:
+    seed_dataset("rag-golden", RAG, app=APP)
+    result = evaluate(
+        lambda _item: {"output": "x"},
+        dataset="rag-golden",
+        app=APP,
+        metrics=[NeedsContext()],
+        prompts=[production_prompt],
+        scoring_key_mapping={"input": "question"},
+        task_threads=1,
+    )
+
+    scores = by_question(result)
+    assert scores[RAG[0]["question"]]["context_metric"].value == 0.8
+    skipped = scores[FILTERED]["context_metric"]
+    assert (skipped.not_applicable, skipped.failed, skipped.reason) == (
+        True,
+        False,
+        "no context",
+    )
+    [outcome] = check_thresholds(
+        result, [Threshold(metric="context_metric", minimum=0.7)]
+    ).outcomes
+    assert (outcome.mean, outcome.not_applicable, outcome.passed) == (0.8, 1, True)
+
+
+def test_opik_gets_a_marker_score_for_an_item_a_metric_does_not_apply_to() -> None:
+    sent = _OpikMetric(NeedsContext()).score(input=FILTERED)
+
+    # Not the metric's name, so Opik's mean for the metric leaves the item out.
+    assert isinstance(sent, ScoreResult)
+    assert (sent.name, sent.value, sent.reason, sent.scoring_failed) == (
+        "context_metric.not_applicable",
+        1.0,
+        "no context",
+        False,
+    )
+
+
 SUMMARY = UseCase(app=APP, name="summary", profile="request", model=JUDGE)
 
 
@@ -1001,6 +1058,70 @@ def test_a_metric_with_no_scores_fails() -> None:
     assert "FAIL hallucination_metric: no scores" in report.describe()
 
 
+def not_applicable(name: str) -> Score:
+    return Score(name=name, value=0.0, not_applicable=True, reason="no context")
+
+
+def test_a_not_applicable_item_is_left_out_of_the_mean_and_not_unscored() -> None:
+    result = scored(
+        [score("placeholders", 1.0), score("hallucination_metric", 0.1)],
+        [score("placeholders", 1.0), not_applicable("hallucination_metric")],
+        [score("placeholders", 1.0), score("hallucination_metric", 0.2)],
+    )
+
+    report = check_thresholds(result, THRESHOLDS, mode="blocking")
+
+    _, hallucination = report.outcomes
+    assert hallucination.mean == pytest.approx(0.15)
+    assert (hallucination.scored, hallucination.unscored) == (2, 0)
+    assert (hallucination.not_applicable, hallucination.passed) == (1, True)
+    assert (
+        "PASS hallucination_metric: mean 0.15, needs <= 0.20 "
+        "(2 scored, 1 not applicable)"
+    ) in report.describe()
+
+
+def test_a_not_applicable_item_does_not_excuse_an_unscored_one() -> None:
+    result = scored(
+        [score("placeholders", 1.0), not_applicable("hallucination_metric")],
+        [score("placeholders", 1.0), score("hallucination_metric", 0.0, failed=True)],
+        [score("placeholders", 1.0), score("hallucination_metric", 0.0)],
+    )
+
+    _, hallucination = check_thresholds(result, THRESHOLDS).outcomes
+
+    assert (hallucination.scored, hallucination.unscored) == (1, 1)
+    assert hallucination.not_applicable == 1
+    assert hallucination.failed
+
+
+def test_a_metric_that_applies_to_no_item_fails() -> None:
+    result = scored(
+        [score("placeholders", 1.0), not_applicable("hallucination_metric")],
+        [score("placeholders", 1.0), not_applicable("hallucination_metric")],
+    )
+
+    report = check_thresholds(result, THRESHOLDS)
+
+    _, hallucination = report.outcomes
+    assert (hallucination.mean, hallucination.not_applicable) == (None, 2)
+    assert hallucination.failed
+    assert (
+        "FAIL hallucination_metric: no scores, needs <= 0.20 "
+        "(0 scored, 2 not applicable)"
+    ) in report.describe()
+
+
+def test_a_score_is_not_both_failed_and_not_applicable() -> None:
+    with pytest.raises(ValueError, match="both failed and not applicable"):
+        Score(name="x", value=0.0, failed=True, not_applicable=True, reason="r")
+
+
+def test_a_not_applicable_score_says_why() -> None:
+    with pytest.raises(ValueError, match="give the reason"):
+        Score(name="x", value=0.0, not_applicable=True)
+
+
 @pytest.mark.parametrize(
     ("text", "threshold"),
     [
@@ -1215,6 +1336,29 @@ def test_a_null_experiment_score_counts_as_unscored(client: FakeClient) -> None:
 
     assert (outcome.mean, outcome.scored, outcome.unscored) == (1.0, 1, 1)
     assert not outcome.passed
+
+
+def test_a_not_applicable_experiment_score_is_read_back_as_one(
+    client: FakeClient,
+) -> None:
+    items = [
+        opik_item(feedback_scores=[{"name": "placeholders", "value": 1.0}]),
+        opik_item(
+            feedback_scores=[
+                {"name": "placeholders.not_applicable", "value": 1.0, "reason": "r"}
+            ]
+        ),
+    ]
+    client.experiments["exp-1"] = SimpleNamespace(
+        name="summary-ci", get_items=lambda max_results: items[:max_results]
+    )
+
+    [outcome] = check_experiment(
+        "exp-1", [Threshold(metric="placeholders", minimum=1.0)], mode="blocking"
+    ).outcomes
+
+    assert (outcome.mean, outcome.scored, outcome.unscored) == (1.0, 1, 0)
+    assert (outcome.not_applicable, outcome.passed) == (1, True)
 
 
 def test_an_experiment_past_the_sdks_item_limit_is_refused(

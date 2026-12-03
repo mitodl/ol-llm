@@ -199,6 +199,42 @@ def test_an_experiment_maps_inputs_and_fails_a_metric_that_raises(
     assert summary.means == {"length": 7.0, "echo": 1.0}
 
 
+class Echoed(Metric):
+    """A metric that does not apply to the item about lectures."""
+
+    def __init__(self) -> None:
+        super().__init__("echo", track=False)
+
+    def score(self, text: str, output: str, **_: object) -> Score:  # type: ignore[override]
+        if "lectures" in text:
+            return Score(name=self.name, value=0.0, not_applicable=True, reason="r")
+        return Score(name=self.name, value=float(text in output))
+
+
+@pytest.mark.usefixtures("prompts")
+def test_a_read_keeps_a_not_applicable_score_out_of_the_mean(
+    memory: MemoryExperimentBackend,
+) -> None:
+    memory.seed_dataset(DATASET, GOLDEN, app=APP)
+
+    result = memory.run_experiment(
+        ExperimentRun(
+            task=lambda item: {"output": item["expected"]},
+            metrics=[Echoed()],
+            app=APP,
+            dataset=DATASET,
+            prompts=[production()],
+            scoring_key_mapping={"text": "expected"},
+            tags=["gate:x"],
+        )
+    )
+
+    [skipped] = memory.read_experiment(result.experiment_id).items[1].scores
+    assert skipped.not_applicable
+    [summary] = memory.find_experiments(app=APP, dataset=DATASET, tags=["gate:x"])
+    assert summary.means == {"echo": 1.0}
+
+
 @pytest.mark.usefixtures("prompts")
 def test_experiments_are_found_by_tag_newest_first(
     memory: MemoryExperimentBackend,

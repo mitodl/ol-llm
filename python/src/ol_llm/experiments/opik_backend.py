@@ -10,6 +10,13 @@ classes, which run in this process and need only a model: the judge, wrapped as 
 ``OpikBaseModel``. Given one, they do not import litellm. They keep Opik's score
 names, e.g. ``hallucination_metric``, whatever backend runs the experiment.
 
+Opik averages every feedback score of a name, so a score that is not applicable to
+an item (``Score.not_applicable``) is not recorded under the metric's name. It is a
+feedback score named for the metric with ``.not_applicable`` appended, valued 1.0,
+with the reason; Opik's mean for the metric leaves the item out, the marker's count
+says how many items it did not apply to, and ``read_experiment`` reads it back as
+not applicable.
+
 Run experiments where the Opik SDK is installed whole, not with the slimming
 overrides: when a task or metric raises anything else, ``opik.evaluate`` checks
 whether it was a rate limit by importing ``openai`` and ``litellm``
@@ -87,6 +94,10 @@ _TRACE_TOOL_CONTEXT = "trace_tool_context"
 which an ol-llm metric does not score on."""
 
 _PAGE_SIZE = 100
+
+_NOT_APPLICABLE_SUFFIX = ".not_applicable"
+"""Appended to a metric's name for the feedback score that marks an item it does
+not apply to."""
 
 
 class OpikExperimentBackend(ExperimentBackend):
@@ -220,7 +231,7 @@ class OpikExperimentBackend(ExperimentBackend):
                     scores=tuple(
                         Score(name=s["name"], value=0.0, failed=True)
                         if s["value"] is None
-                        else Score(name=s["name"], value=s["value"])
+                        else _score(s["name"], s["value"], s.get("reason"))
                         for s in item.feedback_scores
                     ),
                 )
@@ -297,7 +308,11 @@ class OpikExperimentBackend(ExperimentBackend):
                         if v.prompt_version_id is not None
                     ),
                     dataset_version=None if summary is None else summary.version_name,
-                    means={s.name: s.value for s in experiment.feedback_scores or []},
+                    means={
+                        s.name: s.value
+                        for s in experiment.feedback_scores or []
+                        if not s.name.endswith(_NOT_APPLICABLE_SUFFIX)
+                    },
                 )
             if len(content) < _PAGE_SIZE:
                 return
@@ -398,6 +413,12 @@ class _OpikMetric(BaseMetric):
 
 
 def _to_opik(score: Score) -> score_result.ScoreResult:
+    if score.not_applicable:
+        return score_result.ScoreResult(
+            name=f"{score.name}{_NOT_APPLICABLE_SUFFIX}",
+            value=1.0,
+            reason=score.reason,
+        )
     return score_result.ScoreResult(
         name=score.name,
         value=score.value,
@@ -407,12 +428,23 @@ def _to_opik(score: Score) -> score_result.ScoreResult:
 
 
 def _from_opik(result: score_result.ScoreResult) -> Score:
-    return Score(
-        name=result.name,
-        value=result.value,
-        reason=result.reason,
-        failed=result.scoring_failed,
+    return _score(
+        result.name, result.value, result.reason, failed=result.scoring_failed
     )
+
+
+def _score(
+    name: str, value: float, reason: str | None, *, failed: bool = False
+) -> Score:
+    """Return a score as Opik recorded it, reading a not-applicable marker back."""
+    if name.endswith(_NOT_APPLICABLE_SUFFIX) and not failed:
+        return Score(
+            name=name.removesuffix(_NOT_APPLICABLE_SUFFIX),
+            value=0.0,
+            reason=reason or "not applicable",
+            not_applicable=True,
+        )
+    return Score(name=name, value=value, reason=reason, failed=failed)
 
 
 def _result(result: EvaluationResult) -> ExperimentResult:

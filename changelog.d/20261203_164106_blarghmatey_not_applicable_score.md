@@ -1,0 +1,14 @@
+### Added
+
+- A metric can say it does not apply to an item by returning
+  `Score(name=..., value=0.0, not_applicable=True, reason=...)`, e.g. a retrieval metric
+  for an answer that retrieved nothing. The threshold report leaves the item out of the
+  mean and out of the unscored count, and counts it apart ("2 scored, 1 not applicable"),
+  as does the gate's Markdown report. A metric that applied to no item has no scores, so
+  it fails its threshold and the gate cannot run, as for a metric that failed on every
+  item. A score cannot be both failed and not applicable, and a not-applicable score needs
+  a reason. `MetricOutcome.not_applicable` holds the count.
+- On Opik, a not-applicable score is recorded as a feedback score named
+  `<metric>.not_applicable`, valued 1.0 with the reason, instead of a value under the
+  metric's name, so Opik's mean for the metric leaves the item out. `check_experiment`
+  reads the marker back as not applicable, and a baseline's means leave it out.
