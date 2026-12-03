@@ -13,7 +13,7 @@ callbacks for LangChain runs (``chat_callbacks``).
 
 import traceback
 from abc import ABC, abstractmethod
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor
 from opentelemetry.trace import Span, Status
 
+from ol_llm import trace_attributes as attrs
 from ol_llm.attribution import DegradedReason, TraceFields
 from ol_llm.keycloak import KeycloakTokens
 from ol_llm.policy import UseCase
@@ -84,6 +85,65 @@ def copy_span(
     )
 
 
+_NOT_CONTENT = frozenset(
+    {
+        attrs.PYDANTIC_AI_INPUTS_COUNT,
+        attrs.PYDANTIC_AI_INPUT_TYPE,
+        attrs.PYDANTIC_AI_EMBEDDING_SETTINGS,
+    }
+)
+"""PydanticAI's embedding attributes outside ``ol.``/``gen_ai.`` that carry no
+content, which the Opik destination maps to metadata."""
+
+
+def strip_content(
+    span: ReadableSpan, *, keep: Callable[[str], bool] = lambda _name: True
+) -> ReadableSpan:
+    """Return a copy of an ended span without prompts, completions, or learner text.
+
+    Keeps the ``ol.*`` and ``gen_ai.*`` attributes that are not content
+    (``trace_attributes.CONTENT`` and the ``gen_ai`` prompt and completion
+    prefixes), and PydanticAI's embedding count, input type and settings, and
+    drops every other attribute, since an instrumentation library's
+    own attributes, e.g. PydanticAI's embedding ``embeddings`` or an agent run's
+    ``final_result``, may carry content. Of the events it keeps only the
+    exception's type, and of the status only its code.
+
+    :param span: the span.
+    :param keep: a further test each kept attribute's name must pass, e.g. to
+        drop the user id as well.
+    :returns: the copy.
+    :rtype: ReadableSpan
+    """
+    attributes = {
+        name: value
+        for name, value in (span.attributes or {}).items()
+        if (name.startswith((attrs.OL_PREFIX, "gen_ai.")) or name in _NOT_CONTENT)
+        and name not in attrs.CONTENT
+        and not name.startswith(attrs.GEN_AI_CONTENT_PREFIXES)
+        and keep(name)
+    }
+    events = [
+        Event(
+            attrs.EXCEPTION_EVENT,
+            {
+                name: value
+                for name, value in (event.attributes or {}).items()
+                if name in {attrs.EXCEPTION_TYPE, attrs.EXCEPTION_ESCAPED}
+            },
+            timestamp=event.timestamp,
+        )
+        for event in span.events
+        if event.name == attrs.EXCEPTION_EVENT
+    ]
+    return copy_span(
+        span,
+        attributes=attributes,
+        events=events,
+        status=Status(span.status.status_code),
+    )
+
+
 def error_frames(error: BaseException) -> str:
     """Return where each frame of an error's traceback is, and nothing else.
 
@@ -124,6 +184,44 @@ class CallTrace:
     output: Any = None
     error: BaseException | None = None
     degraded_reasons: list[DegradedReason] = field(default_factory=list)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TraceRef:
+    """The trace a call's feedback goes on, in the destination that recorded it.
+
+    Plain values, so a caller can keep it beside what the call produced, e.g. in a
+    chat checkpoint's metadata as ``dataclasses.asdict(ref)``, and rebuild it with
+    ``TraceRef(**stored)`` when the feedback arrives, in any process.
+
+    :param destination: the name of the destination that recorded the trace, as
+        ``OL_LLM_TRACE_DESTINATIONS`` names it, e.g. ``opik``. Feedback goes only
+        to it.
+    :param trace_id: the destination's id for the trace.
+    :param project: the project the trace is filed under.
+    :param content: whether the call recorded content, so a score's reason may go
+        on the trace. False when its use case, or a call it ran inside, keeps
+        content out.
+    """
+
+    destination: str
+    trace_id: str
+    project: str
+    content: bool
+
+
+@dataclass(frozen=True, kw_only=True)
+class FeedbackScore:
+    """A score someone gave a call's result, e.g. a learner's rating of a reply.
+
+    :param name: what is scored, e.g. ``user-rating``.
+    :param value: the score, e.g. 1 for a like and 0 for a dislike.
+    :param reason: why, e.g. the learner's comment; ``None`` without one.
+    """
+
+    name: str
+    value: float
+    reason: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,6 +315,35 @@ class TraceDestination(ABC):
         :param graph: the LangGraph graph, for a backend that shows it.
         """
         yield ()
+
+    def trace_ref(
+        self,
+        call: CallTrace,  # noqa: ARG002
+        *,
+        destination: str,  # noqa: ARG002
+    ) -> TraceRef | None:
+        """Return the trace in this destination that feedback on the call goes on.
+
+        When more than one configured destination names a trace, the call's
+        feedback goes to the first.
+
+        :param call: the call, entered.
+        :param destination: the name this destination is configured under, for the
+            ref.
+        :returns: the trace, or ``None`` when this destination takes no feedback
+            or named no trace for the call.
+        :rtype: TraceRef | None
+        """
+        return None
+
+    def log_feedback(self, trace: TraceRef, score: FeedbackScore) -> None:  # noqa: B027
+        """Record a score on a trace this destination named with ``trace_ref``.
+
+        A no-op by default: a destination that names no traces takes no feedback.
+
+        :param trace: the trace.
+        :param score: the score.
+        """
 
     def flush(self, timeout_millis: int) -> bool:  # noqa: ARG002
         """Send what the destination buffers outside its span processors.

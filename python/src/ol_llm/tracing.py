@@ -14,7 +14,8 @@ names the app as ``service.name`` and ``Settings.environment`` as
 over OTLP from comet-ml/opik#9905 on.
 
 Configuration is the environment: ``OL_LLM_TRACE_DESTINATIONS`` names the
-destinations, ``OL_LLM_TRACE_CONTENT`` says whether traces carry content, and
+destinations, ``OL_LLM_TRACE_CONTENT`` says whether traces carry content (a use case's
+``trace_content=False`` turns it off for that use case alone), and
 ``OPIK_TRACK_DISABLE`` turns tracing off, as it turns off the Opik SDK. Our Opik
 sits behind Keycloak at APISIX, which validates a client-credentials JWT on every
 ``/api`` request; ``OPIK_KEYCLOAK_TOKEN_URL``, ``OPIK_KEYCLOAK_CLIENT_ID``,
@@ -32,14 +33,18 @@ whose pooled sockets the parent still uses. OpenTelemetry restarts its own batch
 thread in the child.
 """
 
+import logging
 import os
 import threading
+import weakref
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from opentelemetry.context import Context
 from opentelemetry.sdk.resources import SERVICE_NAME, Resource
-from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.sampling import Decision, Sampler, SamplingResult
 from opentelemetry.trace import Link, SpanKind, TraceState
 from opentelemetry.util.types import Attributes
@@ -55,38 +60,50 @@ from ol_llm.keycloak import (
     RequestsBearerAuth,
 )
 from ol_llm.loops import register_at_fork
+from ol_llm.policy import UseCase
 from ol_llm.settings import get_settings
 from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
 from ol_llm.trace_destinations import (
     DEFAULT_DESTINATIONS,
+    CallTrace,
     DestinationSettings,
+    FeedbackScore,
     TraceDestination,
-    build_destinations,
+    TraceRef,
+    build_named_destinations,
     tracing_disabled,
 )
-from ol_llm.trace_destinations.interface import parse_bool
+from ol_llm.trace_destinations.interface import parse_bool, strip_content
 
 __all__ = [
     "DEFAULT_TOKEN_LIFETIME_SECONDS",
     "REFRESH_SKEW_SECONDS",
     "TOKEN_REQUEST_TIMEOUT_SECONDS",
     "ActiveSampler",
+    "ContentGate",
     "HttpxBearerAuth",
     "KeycloakClient",
     "KeycloakTokens",
     "RequestsBearerAuth",
     "TracingConfig",
     "active",
+    "call_context",
     "configure_tracing",
+    "content_allowed",
+    "current_call",
     "destinations",
     "enabled",
     "flush",
     "get_tracing_config",
     "include_content",
+    "log_feedback",
+    "named_destinations",
     "opik_client",
     "reset",
     "tracer_provider",
 ]
+
+logger = logging.getLogger(__name__)
 
 _ENV_PREFIX = "OPIK_KEYCLOAK"
 _CONTENT_ENV = "OL_LLM_TRACE_CONTENT"
@@ -200,10 +217,14 @@ class ActiveSampler(Sampler):
 class _Tracing:
     config: TracingConfig
     tokens: KeycloakTokens | None
-    destinations: tuple[TraceDestination, ...]
+    named: dict[str, TraceDestination]
     providers: dict[tuple[str, str], TracerProvider] = field(default_factory=dict)
     used: bool = False
     sdk_client_used: bool = False
+
+    @property
+    def destinations(self) -> tuple[TraceDestination, ...]:
+        return tuple(self.named.values())
 
     def close(self) -> None:
         for provider in self.providers.values():
@@ -254,10 +275,10 @@ def configure_tracing(config: TracingConfig | None = None) -> None:
 
 def _start(config: TracingConfig) -> _Tracing:
     tokens = KeycloakTokens(config.keycloak) if config.keycloak else None
-    destinations = build_destinations(
+    named = build_named_destinations(
         config.destinations, DestinationSettings(environ=os.environ, tokens=tokens)
     )
-    return _Tracing(config=config, tokens=tokens, destinations=destinations)
+    return _Tracing(config=config, tokens=tokens, named=named)
 
 
 def _state() -> _Tracing:
@@ -322,6 +343,15 @@ def destinations() -> tuple[TraceDestination, ...]:
     return _state().destinations
 
 
+def named_destinations() -> Mapping[str, TraceDestination]:
+    """Return the configured trace destinations by the names they are configured as.
+
+    :returns: each destination, under its name, in configured order.
+    :rtype: Mapping[str, TraceDestination]
+    """
+    return MappingProxyType(_state().named)
+
+
 def active() -> bool:
     """Return whether calls are traced right now.
 
@@ -373,17 +403,137 @@ def _build_provider(app: str, environment: str, state: _Tracing) -> TracerProvid
         sampler=ActiveSampler(),
     )
     for destination in state.destinations:
-        provider.add_span_processor(destination.span_processor(app))
+        provider.add_span_processor(ContentGate(destination.span_processor(app)))
     return provider
 
 
-def include_content() -> bool:
-    """Return whether traces carry prompts, completions, and tool arguments.
+call_context: ContextVar[CallTrace | None] = ContextVar(
+    "ol_llm_current_call", default=None
+)
+"""The traced call the caller is inside, which ``ol_llm.traces`` sets."""
 
-    :returns: the configured value.
+
+def current_call() -> CallTrace | None:
+    """Return the traced call the caller is inside, ``None`` outside one.
+
+    ``None`` too inside a call that is not traced, even one inside a traced call.
+
+    :returns: the call.
+    :rtype: CallTrace | None
+    """
+    return call_context.get()
+
+
+def content_allowed() -> bool:
+    """Return whether the call this runs inside lets a span opened here carry content.
+
+    ``False`` inside a traced call whose use case keeps content out of its traces
+    (``UseCase.trace_content``), so a call or memory operation nested in it keeps
+    its content out too. ``include_content`` still decides outside such a call.
+
+    :returns: whether the enclosing call allows content.
     :rtype: bool
     """
-    return _state().config.include_content
+    call = call_context.get()
+    return call is None or call.content
+
+
+class ContentGate(SpanProcessor):
+    """Strips content from a span started inside a call that keeps content out.
+
+    The library leaves content off the spans it opens there itself, but an
+    embedder or agent built for another use case records under that use case's
+    setting, fixed when it was built, e.g. PydanticAI's embedding span keeps the
+    texts it embedded. A destination gets such a span through
+    ``trace_destinations.interface.strip_content``.
+
+    :param destination: the destination's span processor.
+    """
+
+    def __init__(self, destination: SpanProcessor) -> None:
+        """Wrap the destination's processor."""
+        self._destination = destination
+        self._lock = threading.Lock()
+        self._gated: set[int] = set()
+        _gates.add(self)
+
+    def _after_fork(self) -> None:
+        # A lock another thread held at the fork stays held in the child, and
+        # the parent's open spans never end here.
+        self._lock = threading.Lock()
+        self._gated = set()
+
+    def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+        """Note whether the span starts inside a call that keeps content out."""
+        if not content_allowed() and span.context is not None:
+            with self._lock:
+                self._gated.add(span.context.span_id)
+        self._destination.on_start(span, parent_context)
+
+    def on_end(self, span: ReadableSpan) -> None:
+        """Hand the destination the span, without content if it was gated."""
+        gated = False
+        if span.context is not None:
+            with self._lock:
+                gated = span.context.span_id in self._gated
+                self._gated.discard(span.context.span_id)
+        self._destination.on_end(strip_content(span) if gated else span)
+
+    def shutdown(self) -> None:
+        """Shut down the destination's processor."""
+        self._destination.shutdown()
+
+    def force_flush(self, timeout_millis: int = 30_000) -> bool:
+        """Flush the destination's processor."""
+        return self._destination.force_flush(timeout_millis)
+
+
+def include_content(use_case: UseCase | None = None) -> bool:
+    """Return whether traces carry prompts, completions, and tool arguments.
+
+    :param use_case: the call site; its ``trace_content=False`` turns content off
+        for its calls alone.
+    :returns: the configured value, and the use case's.
+    :rtype: bool
+    """
+    configured = _state().config.include_content
+    return configured and (use_case is None or use_case.trace_content)
+
+
+def log_feedback(
+    trace: TraceRef, name: str, value: float, *, reason: str | None = None
+) -> None:
+    """Record a score on a call's trace, e.g. a learner's rating of a chat reply.
+
+    ``trace`` is the ``ChatTrace.trace`` the call yielded, kept until the feedback
+    arrives (e.g. ``TraceRef(**stored)``). Only the destination that named the
+    trace records it, so nothing is recorded (and a warning is logged) when this
+    process has no destination by that name, and nothing when calls are not traced
+    (``active``). The
+    reason is content (a learner's comment), so it is left out when the call kept
+    content out of its trace or this process's ``include_content`` is false. Sent
+    in the background: call ``flush`` before a short-lived process exits.
+
+    :param trace: the trace.
+    :param name: what is scored, e.g. ``user-rating``.
+    :param value: the score, e.g. 1 for a like and 0 for a dislike.
+    :param reason: why, e.g. the learner's comment.
+    """
+    if not active():
+        return
+    if (destination := named_destinations().get(trace.destination)) is None:
+        logger.warning(
+            "Feedback %r is not recorded: trace destination %r, which named the "
+            "trace, is not configured in this process",
+            name,
+            trace.destination,
+        )
+        return
+    keep_reason = trace.content and include_content()
+    score = FeedbackScore(
+        name=name, value=value, reason=reason if keep_reason else None
+    )
+    destination.log_feedback(trace, score)
 
 
 def flush(timeout_millis: int = 30_000) -> bool:
@@ -420,9 +570,14 @@ def reset() -> None:
         _tracing = None
 
 
+_gates: "weakref.WeakSet[ContentGate]" = weakref.WeakSet()
+
+
 def _after_fork_in_child() -> None:
     global _lock  # noqa: PLW0603
     _lock = threading.RLock()
+    for gate in list(_gates):
+        gate._after_fork()  # noqa: SLF001
 
 
 register_at_fork(after_in_child=_after_fork_in_child)

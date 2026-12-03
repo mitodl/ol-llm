@@ -1,12 +1,14 @@
 import asyncio
+import dataclasses
 import logging
 import threading
-from collections.abc import AsyncIterator, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterator, Mapping
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 import ol_llm.catalog as catalog_module
+import ol_llm.trace_destinations.opik_destination as opik_destination_module
 import ol_llm.trace_destinations.opik_langchain as langchain_module
 import opik
 import pytest
@@ -25,6 +27,7 @@ from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from ol_llm import (
     Attribution,
+    TraceRef,
     UseCase,
     check_chat_model,
     run_sync,
@@ -171,17 +174,26 @@ def agent_graph(model: BaseChatModel) -> RunnableLambda[str, str]:
     return RunnableLambda(agent, name="agent")
 
 
-def chat(
+def turn(
     model: BaseChatModel | None = None,
     use_case: UseCase = TUTOR,
     **kwargs: Any,  # noqa: ANN401
-) -> str:
+) -> tuple[str, TraceRef | None]:
+    """Run one chat turn; return the reply and the trace it names for feedback."""
     with traced_chat(use_case, "ping", attribution=ATTRIBUTION, **kwargs) as traced:
         reply = agent_graph(model or Replies()).invoke(
             "ping", {"callbacks": [*traced.callbacks]}
         )
         traced.record(reply)
-    return reply
+    return reply, traced.trace
+
+
+def chat(
+    model: BaseChatModel | None = None,
+    use_case: UseCase = TUTOR,
+    **kwargs: Any,  # noqa: ANN401
+) -> str:
+    return turn(model, use_case, **kwargs)[0]
 
 
 def streaming_graph(model: BaseChatModel) -> Runnable[str, BaseMessage]:
@@ -424,10 +436,11 @@ def test_with_tracing_off_nothing_is_recorded() -> None:
 
 def test_with_tracing_disabled_at_runtime_nothing_is_recorded() -> None:
     with opik.record_traces_locally() as storage, tracing_disabled():
-        chat()
+        _, ref = turn()
         traces = storage.trace_trees
 
     assert traces == []
+    assert ref is None
 
 
 def test_an_unlisted_model_is_traced_tagged_and_warned_about_once(
@@ -834,3 +847,174 @@ def test_a_cached_reply_carries_the_usage_opik_prices_its_provider_from(
     assert {key: usage.get(key) for key in priced_from} == priced_from
     # The SDK parsed the provider's own shape: every input token is counted once.
     assert (usage["prompt_tokens"], usage["completion_tokens"]) == (20, 5)
+
+
+def chat_trace(use_case: UseCase = TUTOR) -> TraceRef | None:
+    return turn(use_case=use_case)[1]
+
+
+@pytest.fixture
+def sent_scores(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Record each feedback score the Opik destination sends, and send it on."""
+    sent: list[dict[str, Any]] = []
+    client = opik_destination_module.global_client()
+
+    class Recording:
+        def log_traces_feedback_scores(self, scores: list[Any]) -> None:
+            sent.extend(dict(score) for score in scores)
+            client.log_traces_feedback_scores(scores=scores)
+
+    monkeypatch.setattr(opik_destination_module, "global_client", Recording)
+    return sent
+
+
+def test_the_chat_names_its_opik_trace_and_project_for_feedback() -> None:
+    with opik.record_traces_locally() as storage:
+        ref = chat_trace()
+        [trace] = storage.trace_trees
+
+    assert ref == TraceRef(
+        destination="opik", trace_id=trace.id, project="learn-ai", content=True
+    )
+    assert ref is not None
+    # What a caller keeps with the turn, and rebuilds when the feedback arrives.
+    assert TraceRef(**dataclasses.asdict(ref)) == ref
+
+
+def test_feedback_lands_on_the_chat_trace(sent_scores: list[dict[str, Any]]) -> None:
+    with opik.record_traces_locally() as storage:
+        ref = chat_trace()
+        assert ref is not None
+        tracing.log_feedback(ref, "user-rating", 1.0, reason="clear answer")
+        tracing.flush()
+        [trace] = storage.trace_trees
+
+    [score] = trace.feedback_scores
+    assert (score.name, score.value, score.reason) == (
+        "user-rating",
+        1.0,
+        "clear answer",
+    )
+    [sent] = sent_scores
+    assert (sent["id"], sent["project_name"]) == (trace.id, "learn-ai")
+
+
+def test_feedback_on_a_chat_inside_a_tracked_function_goes_to_the_callers_trace(
+    sent_scores: list[dict[str, Any]],
+) -> None:
+    @opik.track(name="caller", project_name="caller-project")
+    def caller() -> TraceRef | None:
+        return chat_trace()
+
+    with opik.record_traces_locally() as storage:
+        ref = caller()
+        assert ref is not None
+        tracing.log_feedback(ref, "user-rating", 1.0)
+        tracing.flush()
+        [trace] = storage.trace_trees
+
+    assert trace.name == "caller"
+    assert ref == TraceRef(
+        destination="opik", trace_id=trace.id, project="caller-project", content=True
+    )
+    [score] = trace.feedback_scores
+    assert score.name == "user-rating"
+    [sent] = sent_scores
+    assert (sent["id"], sent["project_name"]) == (trace.id, "caller-project")
+
+
+def nested_chat_trace() -> TraceRef | None:
+    """A chat turn inside another call whose use case keeps content out."""
+    private = dataclasses.replace(TUTOR, name="private", trace_content=False)
+    with traced_chat(private, "outer", attribution=ATTRIBUTION):
+        return chat_trace()
+
+
+def content_off_process_with_a_ref_from_one_with_content() -> TraceRef | None:
+    """A turn's ref as a process with content on stored it, read in one without."""
+    configure_tracing(TracingConfig(include_content=False))
+    ref = chat_trace()
+    assert ref is not None
+    assert not ref.content
+    return dataclasses.replace(ref, content=True)
+
+
+@pytest.mark.parametrize(
+    "turn",
+    [
+        lambda: chat_trace(dataclasses.replace(TUTOR, trace_content=False)),
+        nested_chat_trace,
+        content_off_process_with_a_ref_from_one_with_content,
+    ],
+    ids=["use-case", "enclosing-call", "process"],
+)
+def test_feedback_leaves_the_reason_out_without_content(
+    turn: Callable[[], TraceRef | None],
+) -> None:
+    with opik.record_traces_locally() as storage:
+        ref = turn()
+        assert ref is not None
+        tracing.log_feedback(ref, "user-rating", 0.0, reason="learner's comment")
+        tracing.flush()
+        [trace] = storage.trace_trees
+
+    [score] = trace.feedback_scores
+    assert (score.name, score.value, score.reason) == ("user-rating", 0.0, None)
+    assert "learner's comment" not in repr(trace)
+
+
+def test_a_chat_under_distributed_headers_names_no_trace() -> None:
+    @opik.track(project_name="mit-learn")
+    def upstream() -> Mapping[str, Any]:
+        return opik.opik_context.get_distributed_trace_headers()
+
+    @opik.track(project_name="ol-data-platform")
+    def downstream() -> TraceRef | None:
+        return chat_trace()
+
+    with opik.record_traces_locally():
+        headers = upstream()
+        # The trace is upstream's, filed in a project this process cannot see.
+        assert downstream(opik_distributed_trace_headers=headers) is None  # type: ignore[call-arg]
+
+
+def test_a_chat_with_only_the_memory_destination_names_no_trace() -> None:
+    configure_tracing(TracingConfig(destinations=("memory",)))
+    assert chat_trace() is None
+
+
+def test_a_chat_with_tracing_off_names_no_trace() -> None:
+    configure_tracing(TracingConfig(enabled=False))
+    assert chat_trace() is None
+
+
+STORED = TraceRef(
+    destination="opik", trace_id="trace-1", project="learn-ai", content=True
+)
+
+
+def test_feedback_records_nothing_without_the_destination_that_named_the_trace(
+    sent_scores: list[dict[str, Any]], caplog: pytest.LogCaptureFixture
+) -> None:
+    # E.g. a worker configured with another destination than the chat process.
+    elsewhere = dataclasses.replace(STORED, destination="elsewhere")
+    with caplog.at_level(logging.WARNING):
+        tracing.log_feedback(elsewhere, "user-rating", 1.0, reason="clear answer")
+    assert sent_scores == []
+    assert "trace destination 'elsewhere'" in caplog.text
+
+
+def test_feedback_records_nothing_with_tracing_off(
+    sent_scores: list[dict[str, Any]],
+) -> None:
+    configure_tracing(TracingConfig(enabled=False))
+    tracing.log_feedback(STORED, "user-rating", 1.0)
+    assert sent_scores == []
+
+
+def test_feedback_records_nothing_with_opik_tracing_paused(
+    sent_scores: list[dict[str, Any]],
+) -> None:
+    with tracing_disabled():
+        tracing.log_feedback(STORED, "user-rating", 1.0)
+    assert sent_scores == []

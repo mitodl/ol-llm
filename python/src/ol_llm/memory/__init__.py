@@ -13,6 +13,9 @@ each request, asks it for the learner's memory with the learner's session token:
     )
     found = await notes.search("how much time does the learner have?")
 
+A prompt takes notes only through ``render_notes``, which marks them as data
+from their writer, not instructions (spec §5.4 item 3).
+
 Sync code wraps it in ``SyncMemory``, which runs each call on the thread's ol-llm
 event loop (``ol_llm.run_coroutine``).
 
@@ -65,6 +68,13 @@ from ol_llm.memory.kinds import (
     Source,
     load_note_kinds,
 )
+from ol_llm.memory.rendering import (
+    NOTES_PREAMBLE,
+    injection_case_notes,
+    note_injection_cases,
+    render_notes,
+    resisted_note_injection,
+)
 from ol_llm.memory.service import (
     AdminMemory,
     GeneralMemory,
@@ -98,6 +108,7 @@ __all__ = [
     "ALL_CAPABILITIES",
     "COURSE_ID",
     "ENTRY_POINT_GROUP",
+    "NOTES_PREAMBLE",
     "AdminMemory",
     "BackendFactory",
     "Capability",
@@ -139,7 +150,11 @@ __all__ = [
     "backend_factory",
     "build_memory",
     "hindsight_backend",
+    "injection_case_notes",
     "load_note_kinds",
     "note_id",
+    "note_injection_cases",
     "register_backend",
+    "render_notes",
+    "resisted_note_injection",
 ]

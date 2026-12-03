@@ -20,7 +20,6 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, TypeVar
 
@@ -44,28 +43,15 @@ from ol_llm.settings import get_settings
 from ol_llm.trace_destinations import CallTrace
 from ol_llm.tracing import (
     active,
+    content_allowed,
     destinations,
     enabled,
     include_content,
     tracer_provider,
 )
+from ol_llm.tracing import call_context as _current_call
 
 _T = TypeVar("_T")
-
-_current_call: ContextVar[CallTrace | None] = ContextVar(
-    "ol_llm_current_call", default=None
-)
-
-
-def current_call() -> CallTrace | None:
-    """Return the traced call the caller is inside, ``None`` outside one.
-
-    ``None`` too inside a call that is not traced, even one inside a traced call.
-
-    :returns: the call.
-    :rtype: CallTrace | None
-    """
-    return _current_call.get()
 
 
 def mark_degraded(reasons: Sequence[DegradedReason]) -> None:
@@ -169,6 +155,7 @@ class TracedCall:
         :param args: the input, in the order of ``stand_in``'s parameters.
         """
         outcome = TraceOutput()
+        inherited = content_allowed()
         provider = tracer_provider(self.use_case.app) if self.traced else None
         if provider is None or not active():
             token = _current_call.set(None)
@@ -177,7 +164,7 @@ class TracedCall:
             finally:
                 _current_call.reset(token)
             return
-        content = include_content()
+        content = include_content(self.use_case) and inherited
         inputs = (
             dict(inspect.signature(stand_in).bind(*args).arguments) if content else None
         )
@@ -307,9 +294,10 @@ def traced_embedding(
     Wrap each provider request, not a call that hedges or caches around several, so
     the trace counts every request that was billed. The client must call the use
     case's model: the span names it. The block's exception passes through
-    unchanged; the spans record its message only when ``include_content`` is on,
-    and its type either way. The texts are recorded only when ``include_content``
-    is on, and the vectors never are.
+    unchanged; the spans record its message only when the call carries content
+    (``include_content`` for the use case, and no enclosing call that keeps content
+    out), and its type either way. The texts are recorded under the same rule, and
+    the vectors never are.
 
     The call is a child of the current trace, or a new trace. A worker thread does
     not inherit the caller's context, so a request made on one is its own trace
@@ -374,7 +362,7 @@ def _embedding_span(call: TracedCall, texts: list[str]) -> Generator[Span | None
         attrs.REQUEST_MODEL: model_name,
         attrs.INPUTS_COUNT: len(texts),
     }
-    content = include_content()
+    content = include_content(call.use_case) and content_allowed()
     if content:
         attributes[attrs.EMBEDDING_INPUTS] = json.dumps(texts)
     with provider.get_tracer("ol_llm").start_as_current_span(

@@ -19,7 +19,7 @@ required-version = ">=0.9.17"
 # read the lock, so it keeps the root's floors.
 constraint-dependencies = ["filelock>=4.2.1", "litellm>=1.95.0"]
 override-dependencies = [
-    # The README's cap overrides for opik 2.3.0, for the packages the slimming
+    # The README's cap overrides for opik 2.3.4, for the packages the slimming
     # entries below do not drop.
     "httpx[http2]>=0.28.1,<1",
     "jinja2>=3.1.6,<4",

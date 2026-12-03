@@ -14,13 +14,12 @@ import weakref
 from collections.abc import Callable, Sequence
 
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
-from opentelemetry.sdk.trace import Event, ReadableSpan, SpanProcessor
+from opentelemetry.sdk.trace import ReadableSpan, SpanProcessor
 from opentelemetry.sdk.trace.export import (
     BatchSpanProcessor,
     SpanExporter,
     SpanExportResult,
 )
-from opentelemetry.trace import Status
 
 from ol_llm import trace_attributes as attrs
 from ol_llm.loops import register_at_fork
@@ -29,6 +28,7 @@ from ol_llm.trace_destinations.interface import (
     TraceDestination,
     copy_span,
     parse_bool,
+    strip_content,
 )
 
 CONTENT_ENV = "OL_LLM_TRACE_OTLP_CONTENT"
@@ -79,44 +79,23 @@ class ForkSafeExporter(SpanExporter):
             exporter.shutdown()
 
 
-def _kept(name: str, *, content: bool) -> bool:
-    if name in attrs.CONTENT:
-        return content
-    if not name.startswith((attrs.OL_PREFIX, "gen_ai.")):
-        return False
-    return content or (
-        name != attrs.USER_ID and not name.startswith(attrs.GEN_AI_CONTENT_PREFIXES)
-    )
-
-
 def _filtered(span: ReadableSpan, *, content: bool) -> ReadableSpan:
     """Return a copy of ``span`` with only what the destination may receive."""
+    if not content:
+        # Only ol.* and gen_ai.*: PydanticAI's embedding settings, which
+        # strip_content keeps for Opik, carry the user id in extra_body.user.
+        return strip_content(
+            span,
+            keep=lambda name: (
+                name != attrs.USER_ID and name.startswith((attrs.OL_PREFIX, "gen_ai."))
+            ),
+        )
     attributes = {
         name: value
         for name, value in (span.attributes or {}).items()
-        if _kept(name, content=content)
+        if name.startswith((attrs.OL_PREFIX, "gen_ai.")) or name in attrs.CONTENT
     }
-    if content:
-        return copy_span(span, attributes=attributes)
-    events = [
-        Event(
-            attrs.EXCEPTION_EVENT,
-            {
-                name: value
-                for name, value in (event.attributes or {}).items()
-                if name in {attrs.EXCEPTION_TYPE, attrs.EXCEPTION_ESCAPED}
-            },
-            timestamp=event.timestamp,
-        )
-        for event in span.events
-        if event.name == attrs.EXCEPTION_EVENT
-    ]
-    return copy_span(
-        span,
-        attributes=attributes,
-        events=events,
-        status=Status(span.status.status_code),
-    )
+    return copy_span(span, attributes=attributes)
 
 
 class _Filtered(SpanProcessor):

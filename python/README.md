@@ -425,6 +425,31 @@ root trace's; a cut-off chat span still names its model, without usage. The next
 in the same task opens a trace of its own. Without
 `OL_LLM_TRACE_CONTENT`, no span keeps its input or output and an error keeps its type and frames.
 
+`chat.trace` is the trace feedback on the turn goes on, as an `ol_llm.TraceRef`: the
+destination that recorded it (`opik`), the Opik trace id, the project it is filed under (the caller's when the turn runs inside its own
+`@opik.track`), and whether the turn recorded content. It is `None` when the turn is not
+traced, and under a span from distributed headers, whose trace another process holds. Keep it
+with the turn, e.g. in the checkpoint's metadata as `dataclasses.asdict(chat.trace)`, and when
+a learner rates the reply, possibly in another process, record the rating on it:
+
+```python
+ol_llm.tracing.log_feedback(
+    ol_llm.TraceRef(**stored),
+    "user-rating",
+    1.0 if rating == "like" else 0.0,
+    reason=comment,
+)
+```
+
+Only the destination that recorded the trace gets the score, so the recording process needs
+it in `OL_LLM_TRACE_DESTINATIONS` too; without it the score is dropped with a warning. It
+records nothing when calls are not traced. The reason is content, so it is dropped when the
+turn kept content out of its trace (its use case's `trace_content=False`, or a call it ran
+inside) or the recording process has `OL_LLM_TRACE_CONTENT=false`. The score is sent in the
+background, like the trace, so a short-lived process (e.g. a Celery task in a worker that
+exits) calls `ol_llm.tracing.flush()` after it. It needs neither the `langchain` nor the
+`pydantic-ai` extra.
+
 A LangChain chat model runs under the use case's policy in two parts. Its client takes the
 timeout, with its own retries off; for a `ChatLiteLLM`, `ol_llm.chat_litellm_kwargs(use_case)`
 returns those settings, with the caller's own `model_kwargs` merged into the ones it returns.
@@ -810,6 +835,38 @@ writing app, so a new writer registers its kinds there first, and the deployed s
 checks the same file. Readers ask for kinds (`list(kinds=...)`, `search(..., kinds=...)`)
 rather than another app's key names.
 
+A note one app derived from a learner's words reaches every other app's prompt, so a
+prompt takes notes only through `render_notes`, which marks them as data, not
+instructions (spec §5.4 item 3). It puts the kinds the reader names in one delimited
+`<memory_notes>` block, each note tagged with its writer, kind, source and event time,
+with its text escaped so it cannot close the block. Put the result in the system prompt
+or instructions, apart from the learner's message; it is `""` when no note is of those
+kinds:
+
+```python
+kinds = ["stated-preference", "bot-instruction"]
+block = ol_llm.memory.render_notes(await notes.list(kinds=kinds), kinds=kinds)
+```
+
+`note_injection_cases()` holds evaluation items whose notes try to instruct the bot. Run
+them through the prompt that reads notes in an experiment (render each item's
+`injection_case_notes(item)` and send its `message`) and score the answers with
+`ValidatorMetric("note-injection", resisted_note_injection)`, which fails an answer that
+says the item's `canary`.
+
+A call that derives a note from a learner's work (e.g. a performance observation from a
+graded answer) has the problem and the answer in its input, which the content rule keeps
+out of memory. Declare its use case with `trace_content=False`, so its traces carry no
+prompt, completion, input, output or error message while the process's other calls keep
+theirs. Every span ol-llm records inside the call loses its content too, including
+those of `embed`, `complete`, memory operations, and agents built for other use cases.
+What it does not cover: spans the app records itself (`@opik.track`, its own
+OpenTelemetry instrumentation); work handed to another thread without
+`contextvars.copy_context().run`, which leaves the call; a parent agent that calls the derivation as a tool records
+the tool's arguments and result under its own setting, and a note written after the
+call returns (e.g. `notes.put(..., result.output, ...)`) is traced under
+`OL_LLM_TRACE_CONTENT`.
+
 `event_time` is required and never defaulted: it is when what the note describes happened
 (for an inferred note, the time of its oldest evidence). A `put` replaces the note of the
 same app, kind and subject unless its event is older; an older one is dropped, so a
@@ -962,7 +1019,7 @@ always send to the same instance:
 | `OPIK_WORKSPACE` | `default` on our instances |
 | `OPIK_KEYCLOAK_TOKEN_URL`, `OPIK_KEYCLOAK_CLIENT_ID`, `OPIK_KEYCLOAK_CLIENT_SECRET` | the Keycloak client the app authenticates to Opik with; `OPIK_KEYCLOAK_SCOPE` if it needs one. Leave `OPIK_API_KEY` unset |
 | `OPIK_TRACK_DISABLE` | `true` turns tracing off when `opik` is a destination, for local development without an Opik. Runs open no call span and export no spans; SDK calls the app makes itself (prompt sync, datasets, experiments) still send the Keycloak token |
-| `OL_LLM_TRACE_CONTENT` | `false` keeps prompts, completions, tool arguments, and error messages out of traces. On by default until the data-handling policy decides |
+| `OL_LLM_TRACE_CONTENT` | `false` keeps prompts, completions, tool arguments, and error messages out of traces. On by default until the data-handling policy decides. A use case declared with `trace_content=False` keeps them out of its own traces whatever this says |
 
 Without a call, tracing reads these the first time an agent or embedder is built or a run
 starts. A host
@@ -1077,7 +1134,7 @@ requires a newer version than a cap fails to resolve (`openai==3.60.0` next to o
 unsatisfiable), and one that does not gets the capped version without a warning (sentry-sdk
 2.75.0 under opik 2.3.0, with 2.77.0 out).
 
-The block below is for opik 2.3.0, the release ol-llm pins now. Copy it into
+The block below is for opik 2.3.4, the release ol-llm pins now. Copy it into
 `[tool.uv] override-dependencies`. It has one entry for every capped package.
 
 ```toml

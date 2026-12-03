@@ -2051,7 +2051,7 @@ wheels = [
 
 [[package]]
 name = "ol-llm"
-version = "0.0.18"
+version = "0.0.20"
 source = { editable = "python" }
 dependencies = [
     { name = "certifi" },
@@ -2105,7 +2105,7 @@ requires-dist = [
     { name = "langchain-core", marker = "extra == 'langchain'", specifier = ">=1.1,<2" },
     { name = "opentelemetry-exporter-otlp-proto-http", specifier = ">=1.38" },
     { name = "opentelemetry-sdk", specifier = ">=1.38" },
-    { name = "opik", specifier = "==2.3.0" },
+    { name = "opik", specifier = "==2.3.4" },
     { name = "pydantic", specifier = ">=2.14,<3" },
     { name = "pydantic-ai-harness", marker = "extra == 'harness'", specifier = ">=0.71,<0.72" },
     { name = "pydantic-ai-slim", marker = "extra == 'pydantic-ai'", specifier = ">=2.68,<3" },
@@ -2285,7 +2285,7 @@ wheels = [
 
 [[package]]
 name = "opik"
-version = "2.3.0"
+version = "2.3.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "boto3-stubs", extra = ["bedrock-runtime"] },
@@ -2309,9 +2309,9 @@ dependencies = [
     { name = "uuid6" },
     { name = "watchfiles" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/99/e39fc9b66f99faf0643debb9a947edaa3337961a74975ed7b3a1e3209291/opik-2.3.0.tar.gz", hash = "sha256:a9e564595714fcb896d9eeffce344353bccd22eeaeb7b7c2579cc97cb74a3c0f", size = 1454904, upload-time = "2026-11-24T07:34:52.675Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/df/cd/7bfc3c09f2478565472af96c19d744b079d51f86a43965dfb1c1896be9dd/opik-2.3.4.tar.gz", hash = "sha256:0df1b4ef9a6b62c0da36df5e9a61c4834d8949380a3d0620c3c1b7658e1692de", size = 1465025, upload-time = "2026-11-25T15:26:10.176Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/66/d194c004fe30ea8aca86121c631d861213f35431fdbacdcdfeebc62b9fd8/opik-2.3.0-py3-none-any.whl", hash = "sha256:c09240451959a9f826631de54a28f32bdb9c0774a9908efcd62f00dfe05950ee", size = 2227441, upload-time = "2026-11-24T07:34:50.748Z" },
+    { url = "https://files.pythonhosted.org/packages/82/3c/1245c42402e527f9af24af869e73ec4d8cec1c0f0265ffefdd1c20e5c187/opik-2.3.4-py3-none-any.whl", hash = "sha256:ea5c8894c019aa7210acc403e57fa00a16013466f027418b3103d035942c5243", size = 2248092, upload-time = "2026-11-25T15:26:07.874Z" },
 ]
 
 [[package]]

@@ -81,6 +81,7 @@ from ol_llm.settings import (
     configure,
     get_settings,
 )
+from ol_llm.trace_destinations import TraceRef
 from ol_llm.traces import EmbeddingRequest, traced_embedding
 from ol_llm.tracing import (
     KeycloakClient,
@@ -176,6 +177,7 @@ __all__ = [
     "TemplateType",
     "TextTemplate",
     "TraceFields",
+    "TraceRef",
     "TracingConfig",
     "UseCase",
     "agent_over",

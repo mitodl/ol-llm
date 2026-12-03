@@ -446,6 +446,81 @@ def test_without_content_the_trace_omits_input_and_output() -> None:
     assert not capability.settings.include_content
 
 
+def _span_text(span: Any) -> str:  # noqa: ANN401 - a ReadableSpan
+    """Every attribute and event attribute of a span, as one string to search."""
+    values = [str(v) for v in (span.attributes or {}).values()]
+    values.extend(
+        str(v) for event in span.events for v in (event.attributes or {}).values()
+    )
+    return "\n".join(values)
+
+
+def test_a_use_case_without_trace_content_keeps_it_off_its_spans_alone(
+    exported: InMemorySpanExporter,
+) -> None:
+    assert tracing.include_content()
+    derivation = UseCase(
+        app="open-edx",
+        name="observation-derivation",
+        profile="batch",
+        model=PRIMARY,
+        trace_content=False,
+    )
+    sibling = UseCase(app="open-edx", name="summary", profile="batch", model=PRIMARY)
+    derived = agent_for(derivation, replying("misses base cases"))
+    summarized = agent_for(sibling, replying("a summary"))
+
+    with opik.record_traces_locally() as storage:
+        run_sync(derived, "problem: fib(n); answer: return fib(n-1)+fib(n-2)")
+        run_sync(summarized, "summarize the unit")
+        traces = {trace.name: trace for trace in storage.trace_trees}
+    tracing.flush()
+
+    assert not traces["observation-derivation"].input
+    assert not traces["observation-derivation"].output
+    assert traces["summary"].input
+    assert traces["summary"].output
+    spans = exported.get_finished_spans()
+    derivation_ids = {
+        s.context.trace_id
+        for s in spans
+        if s.context is not None and s.name == "invoke_agent observation-derivation"
+    }
+    assert derivation_ids
+    by_trace = {
+        name: "\n".join(
+            _span_text(s)
+            for s in spans
+            if s.context is not None
+            and (s.context.trace_id in derivation_ids) == (name == "derivation")
+        )
+        for name in ("derivation", "sibling")
+    }
+    assert "return fib" not in by_trace["derivation"]
+    assert "misses base cases" not in by_trace["derivation"]
+    assert "summarize the unit" in by_trace["sibling"]
+    assert "a summary" in by_trace["sibling"]
+    assert any(
+        s.name.startswith("chat ")
+        and s.context is not None
+        and s.context.trace_id in derivation_ids
+        for s in spans
+    ), "the derivation still exports its model span"
+
+
+def test_trace_content_must_be_a_bool() -> None:
+    with pytest.raises(TypeError, match="trace_content"):
+        replace(SUMMARY, trace_content="false")  # type: ignore[arg-type]
+
+
+def test_trace_content_cannot_turn_content_on() -> None:
+    tracing.reset()
+    configure_tracing(TracingConfig(include_content=False))
+    use_case = replace(SUMMARY, trace_content=True)
+
+    assert not tracing.include_content(use_case)
+
+
 def test_with_tracing_off_agents_are_not_instrumented() -> None:
     tracing.reset()
     configure_tracing(TracingConfig(enabled=False))

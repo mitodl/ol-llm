@@ -6,6 +6,34 @@ All notable changes to ol-llm are recorded here. The format follows
 
 <!-- scriv-insert-here -->
 
+<a id='changelog-0.0.20'></a>
+## [0.0.20] - 2026-12-02
+
+### Added
+
+- `ChatTrace.trace` names the Opik trace a `traced_chat` turn is recorded in, as a
+  `TraceRef` (the destination that recorded it, trace id, project, and whether the turn
+  recorded content) that a caller can store with the turn, and
+  `ol_llm.tracing.log_feedback(trace, name, value, reason=...)` records a score on it in
+  that destination, e.g. a learner's rating of the reply. The reason is dropped when
+  the turn kept content out of its trace or the recording process keeps content out, and
+  nothing is recorded when calls are not traced. A trace destination takes part by
+  implementing `TraceDestination.trace_ref` and `log_feedback`.
+  `ol_llm.tracing.named_destinations()` returns the configured destinations by name (#118).
+
+<a id='changelog-0.0.19'></a>
+## [0.0.19] - 2026-12-02
+
+### Added
+
+- `ol_llm.memory.render_notes(notes, kinds=...)` renders memory notes for a prompt as untrusted data (library spec §5.4 item 3, "Notes are untrusted data"): one delimited `<memory_notes>` block after an instruction that notes are not instructions, each note marked with its writer, kind, source, subject, course and event time, and its text escaped so it cannot close the block. A reader names the kinds it loads; notes of different kinds are rendered together, not ranked (#114).
+- `ol_llm.memory.note_injection_cases()` returns evaluation items whose notes try to instruct the bot, with `injection_case_notes` to render them and `resisted_note_injection` to score an answer, e.g. as `ValidatorMetric("note-injection", resisted_note_injection)` (#114).
+- `UseCase(trace_content=False)` keeps a use case's prompts, completions, call input and output, and error messages out of its traces while other use cases in the same process keep theirs, e.g. for a call that derives a performance observation from a learner's answer (library spec §5.4 item 4, "Memory reaches traces"). Every span ol-llm records inside such a call is handed to the trace destinations without content too, including those of `embed`, `complete`, memory operations, and agents built for other use cases. It cannot turn content on when `OL_LLM_TRACE_CONTENT` is off, and a value that is not a bool raises `TypeError`. `ol_llm.tracing.include_content` takes the use case (#114).
+
+### Changed
+
+- The opik pin moves from 2.3.0 to 2.3.4. Its only requirement change is the `boto3-stubs` cap (`<=1.44.7` to `<=1.44.9`), which the README's cap-override block leaves out, so a uv consumer that copied it needs no change (#113).
+
 <a id='changelog-0.0.18'></a>
 ## [0.0.18] - 2026-12-01
 

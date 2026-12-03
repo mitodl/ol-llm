@@ -50,8 +50,9 @@ from ol_llm.attribution import NO_ATTRIBUTION, Attribution
 from ol_llm.catalog import check_chat_model
 from ol_llm.policy import CallPolicy, UseCase, resolve_policy
 from ol_llm.retries import RetryBudget, classify_http_failure
-from ol_llm.traces import TracedCall, TraceOutput, current_call
-from ol_llm.tracing import destinations, enabled
+from ol_llm.trace_destinations import TraceRef
+from ol_llm.traces import TracedCall, TraceOutput
+from ol_llm.tracing import current_call, destinations, enabled, named_destinations
 
 # Patched in tests so retries do not wait.
 _sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep
@@ -353,15 +354,21 @@ class ChatTrace:
         ``config`` of ``astream``. Empty when the call is not traced.
     :param output: what the call records as its output once ``record`` is
         called.
+    :param trace: the trace that feedback on the turn goes on, e.g. a learner's
+        rating of the reply through ``tracing.log_feedback``. Keep it with the
+        turn (``dataclasses.asdict``) until the feedback arrives. ``None`` when
+        the call is not traced or no destination named its trace.
     """
 
     callbacks: Sequence[BaseCallbackHandler]
     output: TraceOutput
+    trace: TraceRef | None = None
 
     def record(self, output: object) -> None:
         """Record the reply the caller assembled as the call's output.
 
-        Recorded only when ``include_content`` is on.
+        Recorded only when the call carries content (``include_content`` for its
+        use case, and no enclosing call that keeps content out).
 
         :param output: the reply, e.g. the streamed text joined.
         """
@@ -383,8 +390,9 @@ def traced_chat(
     names that model. A fallback the client tries when the primary fails is still
     named, and priced, as the use case's model. The block's exception passes through
     unchanged and the call records it. Inputs, outputs, and error messages are
-    recorded only when ``include_content`` is on; without it an error keeps its type
-    and frames.
+    recorded only when the call carries content (``include_content`` for the use
+    case, and no enclosing call that keeps content out); without it an error keeps
+    its type and frames.
 
     However the block exits, e.g. a ``break`` out of the stream or a cancelled task,
     the runs it left open end with it, marked ``cut_off`` rather than failed, and
@@ -438,4 +446,13 @@ def traced_chat(
                     )
                 )
             ]
-            yield ChatTrace(callbacks=tuple(callbacks), output=output)
+            trace = next(
+                (
+                    ref
+                    for name, destination in named_destinations().items()
+                    if (ref := destination.trace_ref(entered, destination=name))
+                    is not None
+                ),
+                None,
+            )
+            yield ChatTrace(callbacks=tuple(callbacks), output=output, trace=trace)
