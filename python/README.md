@@ -1134,7 +1134,7 @@ requires a newer version than a cap fails to resolve (`openai==3.60.0` next to o
 unsatisfiable), and one that does not gets the capped version without a warning (sentry-sdk
 2.75.0 under opik 2.3.0, with 2.77.0 out).
 
-The block below is for opik 2.3.0, the release ol-llm pins now. Copy it into
+The block below is for opik 2.3.4, the release ol-llm pins now. Copy it into
 `[tool.uv] override-dependencies`. It has one entry for every capped package.
 
 ```toml
