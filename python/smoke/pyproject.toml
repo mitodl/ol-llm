@@ -11,6 +11,9 @@ dependencies = ["ol-llm[pydantic-ai]"]
 
 [tool.uv]
 package = false
+# Don't install a version until it has been on PyPI for 7 days. Relative values need uv 0.9.17+.
+exclude-newer = "7d"
+required-version = ">=0.9.17"
 # Not consumer guidance. litellm (and filelock, reachable only through it) is
 # overridden away below, but the lock still records both and advisory scanners
 # read the lock, so it keeps the root's floors.
