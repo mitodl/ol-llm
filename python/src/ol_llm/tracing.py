@@ -544,8 +544,9 @@ def flush(timeout_millis: int = 30_000) -> bool:
     what each destination buffers itself, and what the Opik SDK buffered for the
     other seams (scores, experiments) once they used it through ``opik_client``.
 
-    :param timeout_millis: how long to wait for the span exporters.
-    :returns: whether every exporter finished within the timeout.
+    :param timeout_millis: how long each destination, the Opik SDK and each span
+        exporter may wait.
+    :returns: whether every one finished within the timeout.
     :rtype: bool
     """
     with _lock:
@@ -554,7 +555,7 @@ def flush(timeout_millis: int = 30_000) -> bool:
         return True
     flushed = [d.flush(timeout_millis) for d in state.destinations]
     if state.sdk_client_used:
-        _opik.flush_sdk()
+        flushed.append(_opik.flush_sdk(timeout_millis))
     with _lock:
         providers = list(state.providers.values())
     flushed.extend(provider.force_flush(timeout_millis) for provider in providers)

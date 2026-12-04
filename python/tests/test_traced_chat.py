@@ -864,6 +864,9 @@ def sent_scores(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
             sent.extend(dict(score) for score in scores)
             client.log_traces_feedback_scores(scores=scores)
 
+        def flush(self, timeout: int | None = None) -> bool:
+            return client.flush(timeout)
+
     monkeypatch.setattr(opik_destination_module, "global_client", Recording)
     return sent
 

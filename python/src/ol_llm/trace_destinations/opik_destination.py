@@ -34,6 +34,7 @@ A forked child drops the SDK's client and connection bundle without closing them
 and builds new ones on its next SDK call.
 """
 
+import math
 import os
 import threading
 from collections.abc import Generator, Mapping, Sequence
@@ -165,9 +166,18 @@ def global_client() -> opik.Opik:
     return opik.get_global_client()
 
 
-def flush_sdk() -> None:
-    """Send everything the SDK has buffered: call traces, scores, experiments."""
-    opik.flush_tracker()
+def flush_sdk(timeout_millis: int) -> bool:
+    """Send everything the SDK has buffered: call traces, scores, experiments.
+
+    The SDK's own flush timeout defaults to none, which waits for as long as it
+    keeps retrying an unreachable Opik.
+
+    :param timeout_millis: how long to wait. The SDK counts whole seconds, so it
+        rounds up.
+    :returns: whether everything was sent within the timeout.
+    :rtype: bool
+    """
+    return global_client().flush(math.ceil(timeout_millis / 1000))
 
 
 # Registered on the SDK at most once: the SDK reads its hooks only when it builds
@@ -384,10 +394,9 @@ class OpikDestination(TraceDestination):
         self.tokens = settings.tokens
         install_sdk_auth(self.tokens)
 
-    def flush(self, timeout_millis: int) -> bool:  # noqa: ARG002
+    def flush(self, timeout_millis: int) -> bool:
         """Send the call traces the SDK buffers."""
-        flush_sdk()
-        return True
+        return flush_sdk(timeout_millis)
 
     def shutdown(self) -> None:
         """Stop the SDK sending this configuration's tokens."""
