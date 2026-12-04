@@ -543,9 +543,8 @@ def test_flush_bounds_how_long_the_opik_sdk_waits(
     tracing.opik_client()
 
     assert tracing.flush(1_500)
-    # The SDK counts whole seconds: the budget rounds up, never down to none.
-    assert timeouts
-    assert set(timeouts) == {2}
+    # Flushed once, in whole seconds rounded up: the SDK has one global client.
+    assert timeouts == [2]
 
 
 def test_without_opik_the_sdk_is_authenticated_when_a_seam_uses_it(

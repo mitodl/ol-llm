@@ -554,7 +554,10 @@ def flush(timeout_millis: int = 30_000) -> bool:
     if state is None:
         return True
     flushed = [d.flush(timeout_millis) for d in state.destinations]
-    if state.sdk_client_used:
+    # The Opik destination already flushed the SDK's one global client, and a
+    # second flush would wait a second full timeout while Opik is unreachable.
+    opik_flushed = any(isinstance(d, _opik.OpikDestination) for d in state.destinations)
+    if state.sdk_client_used and not opik_flushed:
         flushed.append(_opik.flush_sdk(timeout_millis))
     with _lock:
         providers = list(state.providers.values())

@@ -172,8 +172,8 @@ def flush_sdk(timeout_millis: int) -> bool:
     The SDK's own flush timeout defaults to none, which waits for as long as it
     keeps retrying an unreachable Opik.
 
-    :param timeout_millis: how long to wait. The SDK counts whole seconds, so it
-        rounds up.
+    :param timeout_millis: how long to wait. The SDK's flush takes whole seconds,
+        so it rounds up rather than cut the wait short.
     :returns: whether everything was sent within the timeout.
     :rtype: bool
     """
