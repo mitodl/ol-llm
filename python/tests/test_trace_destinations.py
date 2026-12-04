@@ -506,8 +506,13 @@ def test_the_otlp_content_setting_must_be_a_boolean(
 def test_without_opik_flush_leaves_the_sdk_alone_until_a_seam_uses_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    flushed: list[None] = []
-    monkeypatch.setattr(opik_destination, "flush_sdk", lambda: flushed.append(None))
+    flushed: list[int] = []
+
+    def flush_sdk(timeout_millis: int) -> bool:
+        flushed.append(timeout_millis)
+        return True
+
+    monkeypatch.setattr(opik_destination, "flush_sdk", flush_sdk)
     tracing.reset()
     configure_tracing(TracingConfig(destinations=("memory",)))
     run_sync(agent_for(SUMMARY, replying("ok")), "hi")
@@ -517,7 +522,29 @@ def test_without_opik_flush_leaves_the_sdk_alone_until_a_seam_uses_it(
 
     tracing.opik_client()
     assert tracing.flush()
-    assert flushed == [None]
+    assert flushed == [30_000]
+
+
+@pytest.mark.parametrize("destinations", [("opik",), ("memory",)])
+def test_flush_bounds_how_long_the_opik_sdk_waits(
+    monkeypatch: pytest.MonkeyPatch, destinations: tuple[str, ...]
+) -> None:
+    """The SDK's own flush timeout defaults to none, so with Opik unreachable an
+    unbounded flush holds the caller for as long as the SDK retries."""
+    timeouts: list[int | None] = []
+
+    def record(_client: opik.Opik, timeout: int | None = None) -> bool:
+        timeouts.append(timeout)
+        return True
+
+    monkeypatch.setattr(opik.Opik, "flush", record)
+    tracing.reset()
+    configure_tracing(TracingConfig(destinations=destinations))
+    tracing.opik_client()
+
+    assert tracing.flush(1_500)
+    # Flushed once, in whole seconds rounded up: the SDK has one global client.
+    assert timeouts == [2]
 
 
 def test_without_opik_the_sdk_is_authenticated_when_a_seam_uses_it(

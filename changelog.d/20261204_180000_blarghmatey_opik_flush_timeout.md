@@ -1,0 +1,3 @@
+### Fixed
+
+- `ol_llm.tracing.flush(timeout_millis)` now bounds how long it waits for the Opik SDK to send what it buffered (call traces, feedback scores, experiments). Before, the Opik destination ignored the timeout and the SDK waited with none, so with Opik unreachable a Celery task that flushed after `log_feedback` held its worker for as long as the SDK kept retrying. The SDK's flush takes whole seconds, so the wait rounds up to the next second, and the SDK is flushed once even when a seam used it alongside the Opik destination. `flush` also returns `False` when the SDK did not send everything in time, where it returned `True` for the Opik destination regardless.
