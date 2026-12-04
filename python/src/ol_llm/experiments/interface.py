@@ -71,12 +71,28 @@ class Score:
     :param reason: why, when the metric says.
     :param failed: whether scoring failed; a failed score is left out of the
         mean and counts as unscored.
+    :param not_applicable: whether the metric does not apply to the item, e.g. a
+        retrieval metric for an answer that retrieved nothing. Such a score is
+        left out of the mean and is not counted as unscored; ``value`` is
+        ignored, and ``reason`` says why it does not apply.
+    :raises ValueError: if a score is both failed and not applicable, or not
+        applicable without a reason.
     """
 
     name: str
     value: float
     reason: str | None = None
     failed: bool = False
+    not_applicable: bool = False
+
+    def __post_init__(self) -> None:
+        """Refuse a score that is both failed and not applicable, or unexplained."""
+        if self.not_applicable and self.failed:
+            msg = f"Score {self.name!r} cannot be both failed and not applicable"
+            raise ValueError(msg)
+        if self.not_applicable and not self.reason:
+            msg = f"Score {self.name!r} is not applicable; give the reason"
+            raise ValueError(msg)
 
 
 class Metric(ABC):
@@ -102,7 +118,8 @@ class Metric(ABC):
 
         :param inputs: the item's fields and the task output's.
         :returns: one score, or several for a metric that scores more than one
-            thing.
+            thing. A score marked ``not_applicable`` says the metric does not
+            apply to this item, so it neither counts toward the mean nor fails it.
         :rtype: Score | Sequence[Score]
         :raises MissingMetricInputError: if an input it needs is missing.
         """

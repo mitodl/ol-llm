@@ -361,8 +361,10 @@ class GateOutcome:
     :param baseline_note: why there is none, when there is none.
     :param recorded_baseline: whether this run is now a baseline.
     :param not_run: why the experiment evaluated nothing, when it did not: every
-        task raised, a thresholded metric scored no item, or the pairwise judge
-        judged no pair. The gate then cannot vouch for the change in either mode.
+        task raised, a thresholded metric scored no item it applied to, or the
+        pairwise judge judged no pair. The gate then cannot vouch for the change
+        in either mode. A metric that applied to no item is not this: its
+        threshold reports a miss, which fails only a blocking gate.
     :param pairwise: the comparison with the baseline, when the gate declares
         one and there was a baseline.
     """
@@ -441,14 +443,16 @@ class GateOutcome:
                 "",
             ]
         for outcome in report.outcomes:
-            mean = "none" if outcome.mean is None else f"{outcome.mean:.2f}"
+            mean = _mean_cell(outcome)
             baseline = "" if outcome.baseline is None else f"{outcome.baseline:.2f}"
             total = outcome.scored + outcome.unscored
-            result = outcome.status
+            scored = f"{outcome.scored} of {total}"
+            if outcome.not_applicable:
+                scored += f", {outcome.not_applicable} not applicable"
             lines.append(
                 f"| `{outcome.threshold.metric}` | {mean} | "
                 f"{outcome.threshold.describe()} | {baseline} | "
-                f"{outcome.scored} of {total} | {result} |"
+                f"{scored} | {outcome.status} |"
             )
         lines.extend(["", *self._context_lines(markdown=True)])
         if uncompared:
@@ -617,13 +621,16 @@ def run_gate(
         except ValueError as exc:
             msg = f"Could not compare with the baseline: {exc}"
             raise GateConfigurationError(msg) from exc
-    # A run that evaluated nothing must not become the baseline either.
-    not_run = _not_run(
-        result,
-        score_report(result, declaration.scored_thresholds, mode=declaration.mode),
-        pairwise,
+    # A run that evaluated nothing must not become the baseline either, nor one
+    # with no mean for a metric that applied to no item: the newest baseline is
+    # the one compared with, so it would hide an older one that has that mean.
+    scored = score_report(result, declaration.scored_thresholds, mode=declaration.mode)
+    not_run = _not_run(result, scored, pairwise)
+    recorded = (
+        record_baseline
+        and not_run is None
+        and not any(o.applied_to_no_item for o in scored.outcomes)
     )
-    recorded = record_baseline and not_run is None
     if recorded:
         backend.tag_experiment(result.experiment_id, BASELINE_TAG)
     report = _with_pairwise(
@@ -673,6 +680,13 @@ def _with_pairwise(
     )
 
 
+def _mean_cell(outcome: MetricOutcome) -> str:
+    """Return the Markdown report's mean column for one metric."""
+    if outcome.mean is not None:
+        return f"{outcome.mean:.2f}"
+    return "applied to no item" if outcome.applied_to_no_item else "none"
+
+
 def _not_run(
     result: ExperimentResult,
     report: GateReport,
@@ -695,11 +709,17 @@ def _not_run(
             f"the task raised an LLMError on every item ({counts}); the job log "
             "has each one."
         )
-    if unscored := [o.threshold.metric for o in report.outcomes if not o.scored]:
+    # A metric that applied to no item had nothing to measure, which its
+    # threshold reports as a miss; one with no score otherwise points at a break.
+    if unscored := [
+        o.threshold.metric
+        for o in report.outcomes
+        if not o.scored and not o.applied_to_no_item
+    ]:
         return (
             f"no item has a score for {unscored}: the metric failed on every item "
-            "(e.g. its judge raised each time), or the suite produces no score of "
-            "that name."
+            "it applied to (e.g. its judge raised each time), or the suite produces "
+            "no score of that name."
         )
     if pairwise is not None and pairwise.unjudged and not pairwise.verdicts:
         return f"the pairwise judge judged no pair. {pairwise.describe()}"

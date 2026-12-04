@@ -64,6 +64,16 @@ one with only a `maximum` is lower-is-better; a tolerance with no bound must say
 `direction = "higher"` or `"lower"`, since guessing wrong would pass a regression. Any item
 left unscored fails its metric, and so does a mean that is not a number.
 
+A metric can say it does not apply to an item, e.g. a retrieval metric for an answer that
+retrieved nothing, by returning a `Score` with `not_applicable=True` and the reason. That item
+is left out of the mean and is not unscored; the report counts it apart ("2 scored, 1 not
+applicable"). A metric that applied to no item had nothing to measure, so it misses its
+threshold ("applied to no item"): an advisory gate reports the miss and a blocking one fails.
+That is not a gate that could not run, which a metric that failed on every item it applied to
+still is. In Opik the item has no score under the
+metric's name, so Opik's mean for it leaves the item out too; a score named
+`<metric>.not_applicable`, valued 1.0 with the reason, marks it.
+
 Until there is a baseline, a tolerance-only threshold is reported as `not compared`, which is
 neither a pass nor a miss.
 
@@ -134,7 +144,9 @@ golden file that cannot be read or seeded, a judge model the catalog does not li
 declaration that does not parse, a suite that does not import. It also exits 2 when the
 experiment ran but evaluated nothing: the dataset version has no items, the task raised an
 `LLMError` on every item (credentials, model access, a gateway route), or a thresholded metric
-scored no item.
+scored no item it applied to. A thresholded metric that applied to no item is a miss instead
+(exit 0 or 1 by mode), and the run is not recorded as a baseline, since it has no mean for
+that metric and would hide an older baseline that does.
 
 ## Baselines
 

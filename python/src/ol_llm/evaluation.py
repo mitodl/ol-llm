@@ -536,6 +536,8 @@ class MetricOutcome:
     :param mean: the mean of the scored items, ``None`` when none was scored.
     :param scored: items with a score.
     :param unscored: items without one, because scoring failed or never ran.
+    :param not_applicable: items the metric does not apply to, which are
+        neither scored nor unscored.
     :param baseline: the baseline experiment's mean, when there is one and it
         scored the metric.
     :param compared: false for a metric that only exists against a baseline,
@@ -547,6 +549,7 @@ class MetricOutcome:
     mean: float | None
     scored: int
     unscored: int
+    not_applicable: int = 0
     baseline: float | None = None
     compared: bool = True
     detail: str | None = None
@@ -557,8 +560,11 @@ class MetricOutcome:
 
         ``not compared`` for a metric that was not ``compared`` or a
         tolerance-only threshold with no baseline; ``fail`` when an item is
-        unscored, the mean is not a number, or it is outside a bound or the
-        tolerance; else ``pass``.
+        unscored, no item was scored, the mean is not a number, or it is outside
+        a bound or the tolerance; else ``pass``. Items the metric does not apply
+        to count for neither, so a metric that applied to no item fails, as one
+        with no scores does: there is nothing to vouch for. A gate reports that
+        as a miss, not as a run that broke (see ``ol_llm.gate``).
         """
         if not self.compared:
             return "not compared"
@@ -582,6 +588,11 @@ class MetricOutcome:
         return "pass" if within else "fail"
 
     @property
+    def applied_to_no_item(self) -> bool:
+        """Whether every item was one the metric does not apply to."""
+        return bool(self.not_applicable) and not self.scored and not self.unscored
+
+    @property
     def passed(self) -> bool:
         """Whether the metric met its threshold, bounds and baseline both."""
         return self.status == "pass"
@@ -594,10 +605,17 @@ class MetricOutcome:
     def describe(self) -> str:
         """Return one report line."""
         status = self.status.upper()
-        mean = "no scores" if self.mean is None else f"mean {self.mean:.2f}"
+        if self.mean is not None:
+            mean = f"mean {self.mean:.2f}"
+        elif self.applied_to_no_item:
+            mean = "applied to no item"
+        else:
+            mean = "no scores"
         counts = f"{self.scored} scored"
         if self.unscored:
             counts += f", {self.unscored} unscored"
+        if self.not_applicable:
+            counts += f", {self.not_applicable} not applicable"
         if self.threshold.tolerance is not None:
             counts += (
                 ", no baseline"
@@ -701,7 +719,9 @@ def score_report(
 
     A metric fails its threshold when any item has no score for it, because its
     scoring raised or the metric returned no score of that name, since a gate
-    cannot vouch for items it did not score.
+    cannot vouch for items it did not score. An item whose score for it is
+    ``not_applicable`` is left out of the mean and counted apart; a metric that
+    applies to no item fails, having no score.
 
     :param result: what ``evaluate`` returned.
     :param thresholds: the use case's thresholds.
@@ -732,7 +752,8 @@ def check_experiment(
 
     For a CI step separate from the one that ran the experiment. Opik keeps only
     the scores that succeeded, so there an item whose scoring failed counts as
-    unscored, as in ``check_thresholds``. A backend reads at most 10,000 items,
+    unscored, as in ``check_thresholds``; a score that is not applicable is
+    kept, and counted apart. A backend reads at most 10,000 items,
     so a larger experiment is refused rather than judged on part of it.
 
     :param experiment_id: the experiment's id, from ``ExperimentResult``.
@@ -760,28 +781,23 @@ def _experiment_report(
     )
 
 
-def _scores(result: ExperimentResult) -> list[dict[str, float | None]]:
-    """Return each item's scores by name, ``None`` for one that failed."""
-    return [
-        _item_scores(
-            (score.name, None if score.failed else score.value) for score in item.scores
-        )
-        for item in result.items
-    ]
+def _scores(result: ExperimentResult) -> list[dict[str, Score]]:
+    """Return each item's scores by name."""
+    return [_item_scores(item.scores) for item in result.items]
 
 
-def _item_scores(scores: Iterable[tuple[str, float | None]]) -> dict[str, float | None]:
-    """Return one item's scores by name, ``None`` for one that failed.
+def _item_scores(scores: Iterable[Score]) -> dict[str, Score]:
+    """Return one item's scores by name.
 
     :raises ValueError: if two scores share a name, since then the item's score
         for that metric is ambiguous.
     """
-    by_name: dict[str, float | None] = {}
-    for name, value in scores:
-        if name in by_name:
-            msg = f"An item has two scores named {name!r}"
+    by_name: dict[str, Score] = {}
+    for score in scores:
+        if score.name in by_name:
+            msg = f"An item has two scores named {score.name!r}"
             raise ValueError(msg)
-        by_name[name] = value
+        by_name[score.name] = score
     return by_name
 
 
@@ -789,22 +805,23 @@ def _report(  # noqa: PLR0913
     *,
     experiment: str,
     url: str | None,
-    items: Sequence[Mapping[str, float | None]],
+    items: Sequence[Mapping[str, Score]],
     thresholds: Sequence[Threshold],
     mode: GateMode,
     baselines: Mapping[str, float] | None = None,
 ) -> GateReport:
     outcomes = []
     for threshold in thresholds:
-        values = [
-            value for item in items if (value := item.get(threshold.metric)) is not None
-        ]
+        found = [s for item in items if (s := item.get(threshold.metric)) is not None]
+        not_applicable = sum(s.not_applicable for s in found)
+        values = [s.value for s in found if not (s.failed or s.not_applicable)]
         outcomes.append(
             MetricOutcome(
                 threshold=threshold,
                 mean=sum(values) / len(values) if values else None,
                 scored=len(values),
-                unscored=len(items) - len(values),
+                unscored=len(items) - len(values) - not_applicable,
+                not_applicable=not_applicable,
                 baseline=(baselines or {}).get(threshold.metric),
             )
         )
