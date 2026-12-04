@@ -13,4 +13,5 @@
 - On Opik, a not-applicable score is recorded as a feedback score named
   `<metric>.not_applicable`, valued 1.0 with the reason, instead of a value under the
   metric's name, so Opik's mean for the metric leaves the item out. `check_experiment`
-  reads the marker back as not applicable, and a baseline's means leave it out.
+  reads the marker back as not applicable, and a baseline's means leave it out. Any other
+  score named with the `.not_applicable` suffix is refused when it is written.

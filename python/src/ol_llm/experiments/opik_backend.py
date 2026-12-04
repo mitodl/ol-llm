@@ -15,7 +15,8 @@ an item (``Score.not_applicable``) is not recorded under the metric's name. It i
 feedback score named for the metric with ``.not_applicable`` appended, valued 1.0,
 with the reason; Opik's mean for the metric leaves the item out, the items that
 carry the marker are the ones it did not apply to, and ``read_experiment`` reads it
-back as not applicable.
+back as not applicable. A score of any other kind named with that suffix is refused
+when it is written, so it cannot be read back as a marker.
 
 Run experiments where the Opik SDK is installed whole, not with the slimming
 overrides: when a task or metric raises anything else, ``opik.evaluate`` checks
@@ -249,7 +250,12 @@ class OpikExperimentBackend(ExperimentBackend):
         return f"{experiment.dataset_id}/{experiment.dataset_version_id}"
 
     def log_scores(self, scores: Sequence[TraceScore], *, app: str) -> None:
-        """Log the scores on the traces as feedback scores."""
+        """Log the scores on the traces as feedback scores.
+
+        :raises ValueError: for a score named like a not-applicable marker.
+        """
+        for score in scores:
+            _refuse_marker_name(score.name)
         tracing.opik_client().log_traces_feedback_scores(
             scores=[
                 BatchFeedbackScoreDict(
@@ -412,7 +418,21 @@ class _OpikMetric(BaseMetric):
         return [_to_opik(score) for score in found]
 
 
+def _refuse_marker_name(name: str) -> None:
+    """Refuse a score name that would read back as a not-applicable marker.
+
+    :raises ValueError: if the name ends with the marker suffix.
+    """
+    if name.endswith(_NOT_APPLICABLE_SUFFIX):
+        msg = (
+            f"Score name {name!r} ends with {_NOT_APPLICABLE_SUFFIX!r}, which is "
+            "reserved for not-applicable markers"
+        )
+        raise ValueError(msg)
+
+
 def _to_opik(score: Score) -> score_result.ScoreResult:
+    _refuse_marker_name(score.name)
     if score.not_applicable:
         return score_result.ScoreResult(
             name=f"{score.name}{_NOT_APPLICABLE_SUFFIX}",

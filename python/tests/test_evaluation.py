@@ -616,6 +616,21 @@ def test_opik_gets_a_marker_score_for_an_item_a_metric_does_not_apply_to() -> No
     )
 
 
+class NamedLikeAMarker(Metric):
+    """A metric whose name reads back as another metric's not-applicable marker."""
+
+    def __init__(self) -> None:
+        super().__init__("context_metric.not_applicable", track=False)
+
+    def score(self, **_: object) -> Score:  # type: ignore[override]
+        return Score(name=self.name, value=0.5)
+
+
+def test_opik_refuses_a_score_named_like_a_not_applicable_marker() -> None:
+    with pytest.raises(ValueError, match="reserved for not-applicable markers"):
+        _OpikMetric(NamedLikeAMarker()).score()
+
+
 SUMMARY = UseCase(app=APP, name="summary", profile="request", model=JUDGE)
 
 
@@ -1359,6 +1374,25 @@ def test_a_not_applicable_experiment_score_is_read_back_as_one(
 
     assert (outcome.mean, outcome.scored, outcome.unscored) == (1.0, 1, 0)
     assert (outcome.not_applicable, outcome.passed) == (1, True)
+
+
+def test_an_experiment_item_with_a_score_and_its_marker_is_refused(
+    client: FakeClient,
+) -> None:
+    items = [
+        opik_item(
+            feedback_scores=[
+                {"name": "placeholders", "value": 1.0},
+                {"name": "placeholders.not_applicable", "value": 1.0, "reason": "r"},
+            ]
+        ),
+    ]
+    client.experiments["exp-1"] = SimpleNamespace(
+        name="summary-ci", get_items=lambda max_results: items[:max_results]
+    )
+
+    with pytest.raises(ValueError, match="two scores named 'placeholders'"):
+        check_experiment("exp-1", [Threshold(metric="placeholders", minimum=1.0)])
 
 
 def test_an_experiment_past_the_sdks_item_limit_is_refused(
