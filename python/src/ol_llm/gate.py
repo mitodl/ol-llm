@@ -443,7 +443,7 @@ class GateOutcome:
                 "",
             ]
         for outcome in report.outcomes:
-            mean = "none" if outcome.mean is None else f"{outcome.mean:.2f}"
+            mean = _mean_cell(outcome)
             baseline = "" if outcome.baseline is None else f"{outcome.baseline:.2f}"
             total = outcome.scored + outcome.unscored
             scored = f"{outcome.scored} of {total}"
@@ -621,13 +621,16 @@ def run_gate(
         except ValueError as exc:
             msg = f"Could not compare with the baseline: {exc}"
             raise GateConfigurationError(msg) from exc
-    # A run that evaluated nothing must not become the baseline either.
-    not_run = _not_run(
-        result,
-        score_report(result, declaration.scored_thresholds, mode=declaration.mode),
-        pairwise,
+    # A run that evaluated nothing must not become the baseline either, nor one
+    # with no mean for a metric that applied to no item: the newest baseline is
+    # the one compared with, so it would hide an older one that has that mean.
+    scored = score_report(result, declaration.scored_thresholds, mode=declaration.mode)
+    not_run = _not_run(result, scored, pairwise)
+    recorded = (
+        record_baseline
+        and not_run is None
+        and not any(o.applied_to_no_item for o in scored.outcomes)
     )
-    recorded = record_baseline and not_run is None
     if recorded:
         backend.tag_experiment(result.experiment_id, BASELINE_TAG)
     report = _with_pairwise(
@@ -675,6 +678,13 @@ def _with_pairwise(
     return dataclasses.replace(
         report, outcomes=tuple(outcome(o) for o in report.outcomes)
     )
+
+
+def _mean_cell(outcome: MetricOutcome) -> str:
+    """Return the Markdown report's mean column for one metric."""
+    if outcome.mean is not None:
+        return f"{outcome.mean:.2f}"
+    return "applied to no item" if outcome.applied_to_no_item else "none"
 
 
 def _not_run(

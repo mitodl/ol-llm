@@ -885,6 +885,7 @@ def test_a_metric_that_applied_to_no_item_misses_its_threshold(
         declaration(thresholds=thresholds, mode=mode),
         suite=grounded_suite("{great}", "{lectures}"),
         change="pr-1",
+        record_baseline=True,
     )
 
     placeholders, grounded = outcome.report.outcomes
@@ -893,7 +894,17 @@ def test_a_metric_that_applied_to_no_item_misses_its_threshold(
     assert (grounded.scored, grounded.not_applicable, grounded.status) == (0, 2, "fail")
     assert outcome.exit_status == exit_status
     assert "FAIL grounded: applied to no item, needs >= 1.00" in outcome.describe()
-    assert "| 0 of 0, 2 not applicable | fail |" in outcome.markdown()
+    markdown = outcome.markdown()
+    assert (
+        "| `grounded` | applied to no item | >= 1.00 |  | 0 of 0, 2 not applicable "
+        "| fail |"
+    ) in markdown
+    assert "1 of 2 thresholds not met" in markdown
+    assert ("Advisory: this gate reports and does not fail" in markdown) == (
+        mode == "advisory"
+    )
+    # Without a mean for grounded it would shadow a baseline that has one.
+    assert not outcome.recorded_baseline
 
 
 @pytest.mark.usefixtures("prompts", "runs")

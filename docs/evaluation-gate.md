@@ -144,7 +144,9 @@ golden file that cannot be read or seeded, a judge model the catalog does not li
 declaration that does not parse, a suite that does not import. It also exits 2 when the
 experiment ran but evaluated nothing: the dataset version has no items, the task raised an
 `LLMError` on every item (credentials, model access, a gateway route), or a thresholded metric
-scored no item.
+scored no item it applied to. A thresholded metric that applied to no item is a miss instead
+(exit 0 or 1 by mode), and the run is not recorded as a baseline, since it has no mean for
+that metric and would hide an older baseline that does.
 
 ## Baselines
 
