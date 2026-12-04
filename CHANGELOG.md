@@ -25,7 +25,8 @@ All notable changes to ol-llm are recorded here. The format follows
   `<metric>.not_applicable`, valued 1.0 with the reason, instead of a value under the
   metric's name, so Opik's mean for the metric leaves the item out. `check_experiment`
   reads the marker back as not applicable, and a baseline's means leave it out. Any other
-  score named with the `.not_applicable` suffix is refused when it is written (#121).
+  score named with the `.not_applicable` suffix is refused when it is written, by the
+  memory backend's `log_scores` as well, so a test on it fails where Opik would (#121, #122).
 
 <a id='changelog-0.0.20'></a>
 ## [0.0.20] - 2026-12-02

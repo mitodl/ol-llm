@@ -56,6 +56,7 @@ from opik.types import BatchFeedbackScoreDict
 from ol_llm import tracing
 from ol_llm.experiments.interface import (
     MAX_EXPERIMENT_ITEMS,
+    NOT_APPLICABLE_SUFFIX,
     DatasetNotFoundError,
     DatasetVersionNotFoundError,
     ExperimentBackend,
@@ -68,6 +69,7 @@ from ol_llm.experiments.interface import (
     Score,
     Task,
     TraceScore,
+    refuse_marker_name,
 )
 from ol_llm.judge import JudgeModel
 from ol_llm.prompt_registry.opik_registry import opik_prompt, opik_version_id
@@ -95,10 +97,6 @@ _TRACE_TOOL_CONTEXT = "trace_tool_context"
 which an ol-llm metric does not score on."""
 
 _PAGE_SIZE = 100
-
-_NOT_APPLICABLE_SUFFIX = ".not_applicable"
-"""Appended to a metric's name for the feedback score that marks an item it does
-not apply to."""
 
 
 class OpikExperimentBackend(ExperimentBackend):
@@ -255,7 +253,7 @@ class OpikExperimentBackend(ExperimentBackend):
         :raises ValueError: for a score named like a not-applicable marker.
         """
         for score in scores:
-            _refuse_marker_name(score.name)
+            refuse_marker_name(score.name)
         tracing.opik_client().log_traces_feedback_scores(
             scores=[
                 BatchFeedbackScoreDict(
@@ -317,7 +315,7 @@ class OpikExperimentBackend(ExperimentBackend):
                     means={
                         s.name: s.value
                         for s in experiment.feedback_scores or []
-                        if not s.name.endswith(_NOT_APPLICABLE_SUFFIX)
+                        if not s.name.endswith(NOT_APPLICABLE_SUFFIX)
                     },
                 )
             if len(content) < _PAGE_SIZE:
@@ -418,24 +416,11 @@ class _OpikMetric(BaseMetric):
         return [_to_opik(score) for score in found]
 
 
-def _refuse_marker_name(name: str) -> None:
-    """Refuse a score name that would read back as a not-applicable marker.
-
-    :raises ValueError: if the name ends with the marker suffix.
-    """
-    if name.endswith(_NOT_APPLICABLE_SUFFIX):
-        msg = (
-            f"Score name {name!r} ends with {_NOT_APPLICABLE_SUFFIX!r}, which is "
-            "reserved for not-applicable markers"
-        )
-        raise ValueError(msg)
-
-
 def _to_opik(score: Score) -> score_result.ScoreResult:
-    _refuse_marker_name(score.name)
+    refuse_marker_name(score.name)
     if score.not_applicable:
         return score_result.ScoreResult(
-            name=f"{score.name}{_NOT_APPLICABLE_SUFFIX}",
+            name=f"{score.name}{NOT_APPLICABLE_SUFFIX}",
             value=1.0,
             reason=score.reason,
         )
@@ -457,9 +442,9 @@ def _score(
     name: str, value: float, reason: str | None, *, failed: bool = False
 ) -> Score:
     """Return a score as Opik recorded it, reading a not-applicable marker back."""
-    if name.endswith(_NOT_APPLICABLE_SUFFIX) and not failed:
+    if name.endswith(NOT_APPLICABLE_SUFFIX) and not failed:
         return Score(
-            name=name.removesuffix(_NOT_APPLICABLE_SUFFIX),
+            name=name.removesuffix(NOT_APPLICABLE_SUFFIX),
             value=0.0,
             reason=reason or "not applicable",
             not_applicable=True,

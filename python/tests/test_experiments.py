@@ -287,6 +287,18 @@ def test_trace_scores_join_their_experiments_items(
     assert [(s.name, s.value) for s in read.scores] == [("pairwise", 0.5)]
 
 
+def test_memory_refuses_a_trace_score_named_like_a_not_applicable_marker(
+    memory: MemoryExperimentBackend,
+) -> None:
+    with pytest.raises(ValueError, match="reserved for not-applicable markers"):
+        memory.log_scores(
+            [TraceScore(trace_id="t", name="pairwise.not_applicable", value=1.0)],
+            app=APP,
+        )
+
+    assert memory.trace_scores == []
+
+
 def test_only_a_registry_version_links() -> None:
     backend = MemoryExperimentBackend()
     embedded = ManagedPrompt(
