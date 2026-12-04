@@ -67,8 +67,10 @@ left unscored fails its metric, and so does a mean that is not a number.
 A metric can say it does not apply to an item, e.g. a retrieval metric for an answer that
 retrieved nothing, by returning a `Score` with `not_applicable=True` and the reason. That item
 is left out of the mean and is not unscored; the report counts it apart ("2 scored, 1 not
-applicable"). A metric that applied to no item has no scores, so it fails, and the gate cannot
-run, as for a metric that failed on every item. In Opik the item has no score under the
+applicable"). A metric that applied to no item had nothing to measure, so it misses its
+threshold ("applied to no item"): an advisory gate reports the miss and a blocking one fails.
+That is not a gate that could not run, which a metric that failed on every item it applied to
+still is. In Opik the item has no score under the
 metric's name, so Opik's mean for it leaves the item out too; a score named
 `<metric>.not_applicable`, valued 1.0 with the reason, marks it.
 

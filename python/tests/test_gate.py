@@ -873,21 +873,52 @@ def test_a_not_applicable_item_is_counted_apart_from_the_scored_ones(
 
 
 @pytest.mark.usefixtures("prompts", "runs")
-def test_a_metric_that_applied_to_no_item_could_not_run(client: FakeClient) -> None:
+@pytest.mark.parametrize(("mode", "exit_status"), [("advisory", 0), ("blocking", 1)])
+def test_a_metric_that_applied_to_no_item_misses_its_threshold(
+    client: FakeClient, mode: str, exit_status: int
+) -> None:
+    """Nothing to measure is a miss the gate reports, not a run that broke."""
     seeded(client)
+    thresholds = [{"metric": "placeholders", "minimum": 1.0}, GROUNDED]
 
     outcome = run_gate(
-        declaration(thresholds=[GROUNDED]),
+        declaration(thresholds=thresholds, mode=mode),
         suite=grounded_suite("{great}", "{lectures}"),
         change="pr-1",
     )
 
-    [grounded] = outcome.report.outcomes
+    placeholders, grounded = outcome.report.outcomes
+    assert outcome.not_run is None
+    assert placeholders.status == "pass"
     assert (grounded.scored, grounded.not_applicable, grounded.status) == (0, 2, "fail")
-    assert outcome.not_run is not None
-    assert "it was not applicable to any item" in outcome.not_run
-    assert outcome.exit_status == GATE_ERROR_STATUS
+    assert outcome.exit_status == exit_status
+    assert "FAIL grounded: applied to no item, needs >= 1.00" in outcome.describe()
     assert "| 0 of 0, 2 not applicable | fail |" in outcome.markdown()
+
+
+@pytest.mark.usefixtures("prompts", "runs")
+def test_a_metric_that_failed_on_every_item_it_applied_to_could_not_run(
+    client: FakeClient,
+) -> None:
+    """A judge that raised on every applicable item is still a broken run."""
+
+    class Broken(Grounded):
+        def score(self, expected: str, **_: object) -> Score:  # type: ignore[override]
+            if expected in self.skipped:
+                return super().score(expected)
+            return Score(name=self.name, value=0.0, failed=True, reason="judge raised")
+
+    seeded(client)
+
+    def build(context: GateContext) -> Suite:
+        built = suite(context)
+        return Suite(task=built.task, metrics=[*built.metrics, Broken("{lectures}")])
+
+    outcome = run_gate(declaration(thresholds=[GROUNDED]), suite=build, change="pr-1")
+
+    assert outcome.not_run is not None
+    assert "no item has a score for ['grounded']" in outcome.not_run
+    assert outcome.exit_status == GATE_ERROR_STATUS
 
 
 # Baselines

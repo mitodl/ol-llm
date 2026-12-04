@@ -361,9 +361,10 @@ class GateOutcome:
     :param baseline_note: why there is none, when there is none.
     :param recorded_baseline: whether this run is now a baseline.
     :param not_run: why the experiment evaluated nothing, when it did not: every
-        task raised, a thresholded metric scored no item (including one that
-        applied to none), or the pairwise judge judged no pair. The gate then
-        cannot vouch for the change in either mode.
+        task raised, a thresholded metric scored no item it applied to, or the
+        pairwise judge judged no pair. The gate then cannot vouch for the change
+        in either mode. A metric that applied to no item is not this: its
+        threshold reports a miss, which fails only a blocking gate.
     :param pairwise: the comparison with the baseline, when the gate declares
         one and there was a baseline.
     """
@@ -698,11 +699,17 @@ def _not_run(
             f"the task raised an LLMError on every item ({counts}); the job log "
             "has each one."
         )
-    if unscored := [o.threshold.metric for o in report.outcomes if not o.scored]:
+    # A metric that applied to no item had nothing to measure, which its
+    # threshold reports as a miss; one with no score otherwise points at a break.
+    if unscored := [
+        o.threshold.metric
+        for o in report.outcomes
+        if not o.scored and not o.applied_to_no_item
+    ]:
         return (
             f"no item has a score for {unscored}: the metric failed on every item "
-            "(e.g. its judge raised each time), it was not applicable to any item, "
-            "or the suite produces no score of that name."
+            "it applied to (e.g. its judge raised each time), or the suite produces "
+            "no score of that name."
         )
     if pairwise is not None and pairwise.unjudged and not pairwise.verdicts:
         return f"the pairwise judge judged no pair. {pairwise.describe()}"

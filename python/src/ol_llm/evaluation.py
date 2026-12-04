@@ -563,7 +563,8 @@ class MetricOutcome:
         unscored, no item was scored, the mean is not a number, or it is outside
         a bound or the tolerance; else ``pass``. Items the metric does not apply
         to count for neither, so a metric that applied to no item fails, as one
-        with no scores does: there is nothing to vouch for.
+        with no scores does: there is nothing to vouch for. A gate reports that
+        as a miss, not as a run that broke (see ``ol_llm.gate``).
         """
         if not self.compared:
             return "not compared"
@@ -587,6 +588,11 @@ class MetricOutcome:
         return "pass" if within else "fail"
 
     @property
+    def applied_to_no_item(self) -> bool:
+        """Whether every item was one the metric does not apply to."""
+        return bool(self.not_applicable) and not self.scored and not self.unscored
+
+    @property
     def passed(self) -> bool:
         """Whether the metric met its threshold, bounds and baseline both."""
         return self.status == "pass"
@@ -599,7 +605,12 @@ class MetricOutcome:
     def describe(self) -> str:
         """Return one report line."""
         status = self.status.upper()
-        mean = "no scores" if self.mean is None else f"mean {self.mean:.2f}"
+        if self.mean is not None:
+            mean = f"mean {self.mean:.2f}"
+        elif self.applied_to_no_item:
+            mean = "applied to no item"
+        else:
+            mean = "no scores"
         counts = f"{self.scored} scored"
         if self.unscored:
             counts += f", {self.unscored} unscored"

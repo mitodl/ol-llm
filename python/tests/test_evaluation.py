@@ -1107,7 +1107,7 @@ def test_a_metric_that_applies_to_no_item_fails() -> None:
     assert (hallucination.mean, hallucination.not_applicable) == (None, 2)
     assert hallucination.failed
     assert (
-        "FAIL hallucination_metric: no scores, needs <= 0.20 "
+        "FAIL hallucination_metric: applied to no item, needs <= 0.20 "
         "(0 scored, 2 not applicable)"
     ) in report.describe()
 
