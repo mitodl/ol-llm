@@ -26,6 +26,7 @@ from ol_llm.experiments.interface import (
     MissingMetricInputError,
     Score,
     TraceScore,
+    refuse_marker_name,
 )
 from ol_llm.prompts import ManagedPrompt
 
@@ -193,7 +194,12 @@ class MemoryExperimentBackend(ExperimentBackend):
         return f"{experiment.dataset.id}@{experiment.dataset_version}"
 
     def log_scores(self, scores: Sequence[TraceScore], *, app: str) -> None:
-        """Keep the scores; ``read_experiment`` and ``find_experiments`` see them."""
+        """Keep the scores; ``read_experiment`` and ``find_experiments`` see them.
+
+        :raises ValueError: for a score named like a not-applicable marker.
+        """
+        for score in scores:
+            refuse_marker_name(score.name)
         with self._lock:
             self.trace_scores.extend((app, score) for score in scores)
 

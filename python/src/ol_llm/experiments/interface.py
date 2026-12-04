@@ -217,6 +217,28 @@ class ExperimentSummary:
     means: Mapping[str, float]
 
 
+NOT_APPLICABLE_SUFFIX = ".not_applicable"
+"""Appended to a metric's name for the score that marks, in a backend that stores
+scores by name, an item the metric does not apply to. No other score may end with it."""
+
+
+def refuse_marker_name(name: str) -> None:
+    """Refuse a score name that would read back as a not-applicable marker.
+
+    Every backend refuses it, so a name that the Opik backend rejects is not
+    accepted by a test run on the memory backend.
+
+    :param name: the score's name.
+    :raises ValueError: if the name ends with :data:`NOT_APPLICABLE_SUFFIX`.
+    """
+    if name.endswith(NOT_APPLICABLE_SUFFIX):
+        msg = (
+            f"Score name {name!r} ends with {NOT_APPLICABLE_SUFFIX!r}, which is "
+            "reserved for not-applicable markers"
+        )
+        raise ValueError(msg)
+
+
 @dataclass(frozen=True, kw_only=True)
 class TraceScore:
     """A score to record on an item's trace after its experiment ran.
