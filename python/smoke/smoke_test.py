@@ -307,7 +307,7 @@ def check() -> list[str]:  # noqa: C901
 
     caller()
     if not ol_llm.tracing.flush():
-        return ["the span exporter did not finish"]
+        return ["the span exporter or the Opik SDK did not finish"]
 
     outputs = (result.output, completed.output, streamed)
     if outputs != ("pong", "pong", "pong"):
