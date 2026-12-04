@@ -13,9 +13,9 @@ names, e.g. ``hallucination_metric``, whatever backend runs the experiment.
 Opik averages every feedback score of a name, so a score that is not applicable to
 an item (``Score.not_applicable``) is not recorded under the metric's name. It is a
 feedback score named for the metric with ``.not_applicable`` appended, valued 1.0,
-with the reason; Opik's mean for the metric leaves the item out, the marker's count
-says how many items it did not apply to, and ``read_experiment`` reads it back as
-not applicable.
+with the reason; Opik's mean for the metric leaves the item out, the items that
+carry the marker are the ones it did not apply to, and ``read_experiment`` reads it
+back as not applicable.
 
 Run experiments where the Opik SDK is installed whole, not with the slimming
 overrides: when a task or metric raises anything else, ``opik.evaluate`` checks
