@@ -38,6 +38,7 @@ from ol_llm.models import agent_over, build_agent, build_model, override_models
 from ol_llm.settings import Settings, configure
 from ol_llm.testing import tracing_disabled
 from ol_llm.trace_attributes import DEPLOYMENT_ENVIRONMENT_NAME
+from ol_llm.trace_destinations.memory import MemoryDestination
 from ol_llm.trace_destinations.opik_destination import PROJECT_NAME
 from ol_llm.tracing import TracingConfig, configure_tracing
 from opentelemetry.exporter.otlp.proto.common.trace_encoder import encode_spans
@@ -231,6 +232,41 @@ def test_explicit_settings_name_the_environment_without_configured_settings(
     tracer = capability.settings.tracer
     assert isinstance(tracer, Tracer)
     assert tracer.resource.attributes[DEPLOYMENT_ENVIRONMENT_NAME] == "qa"
+
+
+@pytest.mark.parametrize("configured", [None, "production"])
+def test_a_run_traces_the_environment_of_explicit_settings(
+    monkeypatch: pytest.MonkeyPatch,
+    exported: InMemorySpanExporter,
+    configured: str | None,
+) -> None:
+    monkeypatch.delenv("OL_LLM_ENVIRONMENT", raising=False)
+    monkeypatch.setattr(
+        settings_module,
+        "_settings",
+        None if configured is None else Settings(environment=configured),
+    )
+    # Opik takes the call span as its SDK trace, so the memory destination is
+    # what shows the call span's own resource.
+    tracing.reset()
+    configure_tracing(TracingConfig(destinations=("opik", "memory")))
+    [memory] = [d for d in tracing.destinations() if isinstance(d, MemoryDestination)]
+    with override_models(replying("a summary")):
+        agent = build_agent(SUMMARY, settings=Settings(environment="qa"))
+
+    with opik.record_traces_locally() as storage:
+        run_sync(agent, "summarize")
+        [trace] = storage.trace_trees
+    tracing.flush()
+
+    exported_spans = exported.get_finished_spans()
+    assert trace.environment == "qa"
+    assert "invoke_agent summary" in {span.name for span in exported_spans}
+    assert "summary" in {span.name for span in memory.spans()}
+    assert {
+        span.resource.attributes.get(DEPLOYMENT_ENVIRONMENT_NAME)
+        for span in (*exported_spans, *memory.spans())
+    } == {"qa"}
 
 
 def test_the_user_id_reaches_the_provider() -> None:

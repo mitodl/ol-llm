@@ -1419,6 +1419,18 @@ def call_site(model: Model) -> UseCase:
     return _primary(model).call_site
 
 
+def model_environment(model: Model) -> str | None:
+    """Return the environment of the settings a model was built with.
+
+    :param model: a model from ``build_model``.
+    :returns: the environment, or ``None`` when the model was built with the
+        configured settings.
+    :rtype: str | None
+    :raises TypeError: if the model did not come from ``build_model``.
+    """
+    return _primary(model).environment
+
+
 def _primary(model: Model) -> PolicyModel:
     primary = _chain(model)[0]
     if not isinstance(primary, PolicyModel):
