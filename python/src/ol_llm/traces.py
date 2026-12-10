@@ -104,6 +104,7 @@ class TracedCall:
         prompt: ManagedPrompt[Any] | None = None,
         *,
         model_tags: Sequence[str] = (),
+        environment: str | None = None,
     ) -> TraceFields:
         """Return the call's attribution fields, with the policy it resolves to.
 
@@ -111,12 +112,14 @@ class TracedCall:
         :param attribution: the per-call fields.
         :param prompt: the managed prompt the call uses, if any.
         :param model_tags: the models' catalog-status tags, from ``status_tags``.
+        :param environment: the environment of the settings the call's model was
+            built with; ``None`` takes the configured settings'.
         :returns: the fields.
         :rtype: TraceFields
         """
         return trace_fields(
             use_case,
-            environment=get_settings().environment,
+            environment=environment or get_settings().environment,
             policy=resolve_policy(use_case),
             attribution=attribution,
             model_tags=model_tags,
@@ -156,7 +159,11 @@ class TracedCall:
         """
         outcome = TraceOutput()
         inherited = content_allowed()
-        provider = tracer_provider(self.use_case.app) if self.traced else None
+        provider = (
+            tracer_provider(self.use_case.app, self.fields.environment)
+            if self.traced
+            else None
+        )
         if provider is None or not active():
             token = _current_call.set(None)
             try:
@@ -351,7 +358,11 @@ def _embedding_span(call: TracedCall, texts: list[str]) -> Generator[Span | None
 
     Yields ``None`` when the call is not traced.
     """
-    provider = tracer_provider(call.use_case.app) if call.traced else None
+    provider = (
+        tracer_provider(call.use_case.app, call.fields.environment)
+        if call.traced
+        else None
+    )
     if provider is None:
         yield None
         return
