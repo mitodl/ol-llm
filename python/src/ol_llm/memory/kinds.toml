@@ -26,7 +26,7 @@
 #                 the kind (tk-set-a-retention-for-each-learner-memory-note-kin-721c10)
 
 [kinds.stated-preference]
-meaning = "A goal or preference the learner stated in an interaction, e.g. wants examples in Python, or is preparing for a data science job."
+meaning = "A goal, a preference, or a fact about themselves the learner stated in an interaction, e.g. wants examples in Python, is preparing for a data science job, or teaches high school physics."
 source = "stated"
 apps = ["learn-ai"]
 scope = "learner"
