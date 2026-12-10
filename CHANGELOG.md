@@ -6,6 +6,17 @@ All notable changes to ol-llm are recorded here. The format follows
 
 <!-- scriv-insert-here -->
 
+<a id='changelog-0.0.23'></a>
+## [0.0.23] - 2026-12-10
+
+### Changed
+
+- The `stated-preference` note kind's description now covers facts the learner stated about themselves (e.g. teaches high school physics), not only goals and preferences. learn-ai writes those facts as `stated-preference` notes. The kind's rules (writer, scope, size, model check) are unchanged (#133).
+
+### Fixed
+
+- A run of an agent built with `settings=` now traces the environment of those settings on its root trace, as its model spans already did. Before, the root trace read the configured settings: with none configured, a traced run raised `ValueError: OL_LLM_ENVIRONMENT must be set`, and with a different environment configured, the trace and the spans under it showed different environments in Opik (#132).
+
 <a id='changelog-0.0.22'></a>
 ## [0.0.22] - 2026-12-04
 
