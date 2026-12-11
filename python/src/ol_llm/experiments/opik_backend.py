@@ -42,6 +42,7 @@ from opik.evaluation.metrics import (
     BaseMetric,
     ContextPrecision,
     ContextRecall,
+    GEval,
     Hallucination,
     arguments_helpers,
     score_result,
@@ -594,17 +595,28 @@ def hallucination(judge: JudgeModel, *, track: bool = True) -> OpikJudgeMetric:
     return _judge_metric(Hallucination, judge, track=track)
 
 
-def answer_relevance(judge: JudgeModel, *, track: bool = True) -> OpikJudgeMetric:
+def answer_relevance(
+    judge: JudgeModel, *, require_context: bool = True, track: bool = True
+) -> OpikJudgeMetric:
     """Return Opik's ``AnswerRelevance``, scored ``answer_relevance_metric``.
 
-    Higher is better. Needs ``input``, ``output`` and ``context``.
+    Higher is better. Needs ``input`` and ``output``. Scoring an item with no
+    ``context`` raises Opik's ``MetricComputationError`` unless
+    ``require_context`` is off.
 
     :param judge: the judge, from ``judge_model``.
+    :param require_context: whether an item with no ``context`` is refused; off,
+        the judge scores the output against the input alone, e.g. for an answer
+        that retrieved nothing.
     :param track: whether scoring is a span of the item's trace.
     :returns: the metric.
     :rtype: OpikJudgeMetric
     """
-    return _judge_metric(AnswerRelevance, judge, track=track)
+    return _judge_metric(
+        functools.partial(AnswerRelevance, require_context=require_context),
+        judge,
+        track=track,
+    )
 
 
 def context_precision(judge: JudgeModel, *, track: bool = True) -> OpikJudgeMetric:
@@ -633,3 +645,137 @@ def context_recall(judge: JudgeModel, *, track: bool = True) -> OpikJudgeMetric:
     :rtype: OpikJudgeMetric
     """
     return _judge_metric(ContextRecall, judge, track=track)
+
+
+GEVAL_SCORE_SCALE = (
+    "FINAL SCORE: an integer from 0 to 10, where 0 fails the criteria entirely "
+    "and 10 meets them fully."
+)
+"""The scale ``geval`` states after its steps. Opik's GEval divides the judge's
+score by 10, but states the 0 to 10 scale only in the prompt that writes the steps,
+which ``geval`` replaces."""
+
+
+class _FixedStepsGEval(GEval):
+    """Opik's GEval with evaluation steps given, not written by the judge.
+
+    Opik's GEval asks the judge to write its steps from the criteria once per
+    process, so two runs of one experiment could score on different steps.
+    """
+
+    def __init__(self, *, steps: str, **kwargs: Any) -> None:  # noqa: ANN401
+        """Hold the steps; the rest goes to ``GEval``."""
+        super().__init__(**kwargs)
+        self.steps = steps
+
+    def llm_chain_of_thought(self) -> str:
+        """Return the given steps and the scale, without calling the judge."""
+        return f"*** EVALUATION STEPS:\n{self.steps}\n\n{GEVAL_SCORE_SCALE}"
+
+    async def allm_chain_of_thought(self) -> str:
+        """Return the given steps and the scale, without calling the judge."""
+        return self.llm_chain_of_thought()
+
+
+def _field_text(value: object) -> str:
+    if isinstance(value, list | tuple):
+        return "\n\n".join(str(v) for v in value) or "(none)"
+    return "(none)" if value is None or value == "" else str(value)
+
+
+class GEvalMetric(Metric):
+    """Opik's ``GEval`` on the judge, with fixed steps, as an ol-llm metric.
+
+    GEval scores one text, so the item's fields are shown in it, each under its
+    label. Build it with ``geval``.
+
+    :param name: the score's name.
+    :param judge: the judge, from ``judge_model``.
+    :param task_introduction: who the judge is and what it judges.
+    :param criteria: what a good answer does.
+    :param steps: how the judge checks the criteria, in order.
+    :param fields: ``(label, input)`` pairs: the item inputs the judge sees, in
+        order, each under its label.
+    :param track: see ``Metric``.
+    :raises ValueError: if ``fields`` is empty.
+    """
+
+    def __init__(  # noqa: PLR0913
+        self,
+        name: str,
+        judge: JudgeModel,
+        *,
+        task_introduction: str,
+        criteria: str,
+        steps: str,
+        fields: Sequence[tuple[str, str]],
+        track: bool = True,
+    ) -> None:
+        """Build the GEval on the judge, untracked like the other judge metrics."""
+        if not fields:
+            msg = "geval needs at least one field to show the judge"
+            raise ValueError(msg)
+        super().__init__(name, track=track)
+        self.fields = tuple(fields)
+        self.geval = _FixedStepsGEval(
+            task_introduction=task_introduction,
+            evaluation_criteria=criteria,
+            steps=steps,
+            model=_OpikJudge(judge),
+            name=name,
+            track=False,
+        )
+
+    def score(self, **inputs: Any) -> Score:  # noqa: ANN401
+        """Score the item on its fields.
+
+        An empty list or text, or ``None``, shows as ``(none)``.
+
+        :raises MissingMetricInputError: if an input in ``fields`` is missing.
+        """
+        if missing := [key for _, key in self.fields if key not in inputs]:
+            raise MissingMetricInputError(self.name, missing, inputs)
+        shown = "\n\n".join(
+            f"{label}:\n{_field_text(inputs[key])}" for label, key in self.fields
+        )
+        return _from_opik(self.geval.score(output=shown))
+
+
+def geval(  # noqa: PLR0913
+    judge: JudgeModel,
+    name: str,
+    *,
+    task_introduction: str,
+    criteria: str,
+    steps: str,
+    fields: Sequence[tuple[str, str]],
+    track: bool = True,
+) -> GEvalMetric:
+    """Return Opik's ``GEval`` with fixed evaluation steps, scored ``name``.
+
+    Higher is better, from 0 to 1 (the judge's 0 to 10 score divided by 10). The
+    steps are given rather than written by the judge, so every run scores on the
+    same ones.
+
+    :param judge: the judge, from ``judge_model``.
+    :param name: the score's name, which a threshold names.
+    :param task_introduction: who the judge is and what it judges.
+    :param criteria: what a good answer does.
+    :param steps: how the judge checks the criteria, in order.
+    :param fields: ``(label, input)`` pairs: the item inputs the judge sees, in
+        order, each under its label, e.g. ``[("Question", "input"), ("Answer",
+        "output")]``.
+    :param track: whether scoring is a span of the item's trace.
+    :returns: the metric.
+    :rtype: GEvalMetric
+    :raises ValueError: if ``fields`` is empty.
+    """
+    return GEvalMetric(
+        name,
+        judge,
+        task_introduction=task_introduction,
+        criteria=criteria,
+        steps=steps,
+        fields=fields,
+        track=track,
+    )
