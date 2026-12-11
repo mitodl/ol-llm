@@ -697,7 +697,8 @@ class GEvalMetric(Metric):
     :param fields: ``(label, input)`` pairs: the item inputs the judge sees, in
         order, each under its label.
     :param track: see ``Metric``.
-    :raises ValueError: if ``fields`` is empty.
+    :raises ValueError: if ``fields`` is empty, or ``name`` ends with the
+        not-applicable marker suffix.
     """
 
     def __init__(  # noqa: PLR0913
@@ -715,6 +716,7 @@ class GEvalMetric(Metric):
         if not fields:
             msg = "geval needs at least one field to show the judge"
             raise ValueError(msg)
+        refuse_marker_name(name)
         super().__init__(name, track=track)
         self.fields = tuple(fields)
         self.geval = _FixedStepsGEval(
@@ -768,7 +770,8 @@ def geval(  # noqa: PLR0913
     :param track: whether scoring is a span of the item's trace.
     :returns: the metric.
     :rtype: GEvalMetric
-    :raises ValueError: if ``fields`` is empty.
+    :raises ValueError: if ``fields`` is empty, or ``name`` ends with the
+        not-applicable marker suffix.
     """
     return GEvalMetric(
         name,

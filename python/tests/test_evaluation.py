@@ -942,6 +942,18 @@ def test_geval_needs_a_field() -> None:
         )
 
 
+def test_geval_refuses_a_not_applicable_marker_name() -> None:
+    with pytest.raises(ValueError, match="reserved for not-applicable markers"):
+        geval(
+            judge_model(APP, JUDGE),
+            "correctness.not_applicable",
+            task_introduction="t",
+            criteria="c",
+            steps="s",
+            fields=[("Answer", "output")],
+        )
+
+
 def test_answer_relevance_without_context_scores_an_item_with_none() -> None:
     seen, model = _verdict_replies(
         {"answer_relevance_score": 0.9, "reason": "It answers the question."}
