@@ -33,9 +33,11 @@ from ol_llm.evaluation import (
     Threshold,
     ValidatorMetric,
     _choose,
+    answer_relevance,
     check_experiment,
     check_thresholds,
     evaluate,
+    geval,
     hallucination,
     judge_model,
     judge_pairwise,
@@ -43,8 +45,8 @@ from ol_llm.evaluation import (
     main,
     seed_dataset,
 )
-from ol_llm.experiments import MAX_EXPERIMENT_ITEMS
-from ol_llm.experiments.opik_backend import _OpikMetric
+from ol_llm.experiments import MAX_EXPERIMENT_ITEMS, GEvalMetric
+from ol_llm.experiments.opik_backend import GEVAL_SCORE_SCALE, _OpikMetric
 from ol_llm.models import PolicyModel, override_models, shared_model
 from ol_llm.prompts import ManagedPrompt
 from ol_llm.runs import complete_sync
@@ -54,6 +56,7 @@ from opik.evaluation import test_case, test_result
 from opik.evaluation.evaluation_result import EvaluationResult
 from opik.evaluation.metrics import Hallucination
 from opik.evaluation.metrics.score_result import ScoreResult
+from opik.exceptions import MetricComputationError
 from opik.message_processing.emulation.models import SpanModel
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import (
@@ -846,6 +849,132 @@ def test_the_judge_sends_system_messages_as_instructions() -> None:
     [part] = request.parts
     assert isinstance(part, UserPromptPart)
     assert "c" in str(part.content)
+
+
+def _verdict_replies(
+    verdict: dict[str, Any],
+) -> tuple[list[tuple[list[ModelMessage], AgentInfo]], FunctionModel]:
+    seen: list[tuple[list[ModelMessage], AgentInfo]] = []
+
+    def reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        seen.append((messages, info))
+        [tool] = info.output_tools
+        return ModelResponse(parts=[ToolCallPart(tool.name, verdict)])
+
+    return seen, FunctionModel(reply)
+
+
+def _correctness(judge: JudgeModel) -> GEvalMetric:
+    return geval(
+        judge,
+        "correctness",
+        task_introduction="You check a chatbot's answer against the course team's.",
+        criteria="The answer agrees with the expected answer.",
+        steps="1. Compare the facts.\n2. Penalize contradictions.",
+        fields=[("Question", "input"), ("Answer", "output"), ("Expected", "expected")],
+        track=False,
+    )
+
+
+def test_geval_scores_on_its_fixed_steps_in_one_judge_call() -> None:
+    seen, model = _verdict_replies({"score": 7, "reason": "Mostly right."})
+
+    with override_models(model):
+        result = _correctness(judge_model(APP, JUDGE)).score(
+            input="Who teaches 8.01?",
+            output="Prof. Lewin.",
+            expected=["Prof. Lewin", "Prof. Walter Lewin"],
+            unused="ignored",
+        )
+
+    assert (result.name, result.value, result.reason) == (
+        "correctness",
+        0.7,
+        "Mostly right.",
+    )
+    assert not result.failed
+    [(messages, info)] = seen
+    assert info.instructions is not None
+    assert "1. Compare the facts.\n2. Penalize contradictions." in info.instructions
+    assert GEVAL_SCORE_SCALE in info.instructions
+    [request] = messages
+    assert isinstance(request, ModelRequest)
+    [part] = request.parts
+    assert isinstance(part, UserPromptPart)
+    assert (
+        "Question:\nWho teaches 8.01?\n\nAnswer:\nProf. Lewin.\n\n"
+        "Expected:\nProf. Lewin\n\nProf. Walter Lewin"
+    ) in str(part.content)
+
+
+def test_geval_shows_an_empty_field_as_none() -> None:
+    seen, model = _verdict_replies({"score": 0, "reason": "No answer."})
+
+    with override_models(model):
+        _correctness(judge_model(APP, JUDGE)).score(
+            input="Who teaches 8.01?", output="", expected=[]
+        )
+
+    [(messages, _)] = seen
+    [request] = messages
+    assert isinstance(request, ModelRequest)
+    [part] = request.parts
+    assert isinstance(part, UserPromptPart)
+    assert "Answer:\n(none)\n\nExpected:\n(none)" in str(part.content)
+
+
+def test_geval_refuses_an_item_missing_a_field() -> None:
+    with pytest.raises(MissingMetricInputError) as caught:
+        _correctness(judge_model(APP, JUDGE)).score(input="q", output="a")
+
+    assert caught.value.missing == ["expected"]
+
+
+def test_geval_needs_a_field() -> None:
+    with pytest.raises(ValueError, match="at least one field"):
+        geval(
+            judge_model(APP, JUDGE),
+            "empty",
+            task_introduction="t",
+            criteria="c",
+            steps="s",
+            fields=[],
+        )
+
+
+def test_geval_refuses_a_not_applicable_marker_name() -> None:
+    with pytest.raises(ValueError, match="reserved for not-applicable markers"):
+        geval(
+            judge_model(APP, JUDGE),
+            "correctness.not_applicable",
+            task_introduction="t",
+            criteria="c",
+            steps="s",
+            fields=[("Answer", "output")],
+        )
+
+
+def test_answer_relevance_without_context_scores_an_item_with_none() -> None:
+    seen, model = _verdict_replies(
+        {"answer_relevance_score": 0.9, "reason": "It answers the question."}
+    )
+    metric = answer_relevance(
+        judge_model(APP, JUDGE), require_context=False, track=False
+    )
+
+    with override_models(model):
+        result = metric.score(input="Who teaches 8.01?", output="Prof. Lewin.")
+
+    assert isinstance(result, Score)
+    assert (result.name, result.value) == ("answer_relevance_metric", 0.9)
+    assert len(seen) == 1
+
+
+def test_answer_relevance_requires_context_by_default() -> None:
+    metric = answer_relevance(judge_model(APP, JUDGE), track=False)
+
+    with pytest.raises(MetricComputationError, match="requires context"):
+        metric.score(input="Who teaches 8.01?", output="Prof. Lewin.")
 
 
 def test_the_judge_answers_free_text() -> None:

@@ -32,11 +32,13 @@ from ol_llm.experiments.interface import (
 )
 from ol_llm.experiments.memory import MemoryExperimentBackend
 from ol_llm.experiments.opik_backend import (
+    GEvalMetric,
     OpikExperimentBackend,
     OpikJudgeMetric,
     answer_relevance,
     context_precision,
     context_recall,
+    geval,
     hallucination,
 )
 from ol_llm.loops import register_at_fork
@@ -53,6 +55,7 @@ __all__ = [
     "ExperimentResult",
     "ExperimentRun",
     "ExperimentSummary",
+    "GEvalMetric",
     "MemoryExperimentBackend",
     "Metric",
     "MissingMetricInputError",
@@ -66,6 +69,7 @@ __all__ = [
     "context_precision",
     "context_recall",
     "experiment_backend",
+    "geval",
     "hallucination",
     "register_experiment_backend",
 ]

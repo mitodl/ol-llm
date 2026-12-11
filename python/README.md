@@ -741,6 +741,15 @@ thinking tokens count toward `max_tokens`. The judge metrics `hallucination`,
 whatever the experiment backend, and keep Opik's score names (`hallucination_metric`,
 `answer_relevance_metric`, `context_precision_metric`, `context_recall_metric`). Apps do not
 import Opik's metrics; a judge metric an app needs that is not here is added to ol-llm first.
+`answer_relevance(judge, require_context=False)` scores an item with no `context` (e.g. an
+answer that asked the learner a question and retrieved nothing) on the input and output alone.
+
+`geval(judge, name, task_introduction=..., criteria=..., steps=..., fields=...)` is Opik's
+GEval on criteria the app writes, scored `name` from 0 to 1. Opik's own GEval has the judge
+write its evaluation steps from the criteria once per process, so two runs could score on
+different steps; `geval` takes the steps instead. `fields` is a list of `(label, input)`
+pairs, e.g. `[("Question", "input"), ("Answer", "output"), ("Expected", "expected_output")]`:
+the judge sees each input under its label, a list's entries separated by blank lines.
 
 A metric is a `Metric`: a name and a `score(**inputs)` that takes the item's and the output's
 fields by keyword (after `scoring_key_mapping`) and returns a `Score` (`name`, `value`,
