@@ -1035,7 +1035,9 @@ SDK should drop it when it adopts the library.
 
 `ol_llm.testing.override_models` makes `build_model` and `build_agent` use PydanticAI's
 `TestModel` or `FunctionModel` in place of a provider, still under the library's retry and
-error handling. Set `OPIK_TRACK_DISABLE=true` for a test suite that should export no traces,
+error handling. A model records the environment it is built under, so a suite sets
+`OL_LLM_ENVIRONMENT` (e.g. `ci`) or calls `configure` before it builds one, with tracing off as
+well. Set `OPIK_TRACK_DISABLE=true` for a test suite that should export no traces,
 or use `ol_llm.testing.tracing_disabled` around one test. Neither stops SDK calls a test
 makes itself (`fetch_prompt`, `create_prompt`, `promote_prompt`, datasets): those still reach
 Opik, authenticated when `OPIK_KEYCLOAK_*` is set, so mock them in a test that must not touch
