@@ -74,7 +74,7 @@ openai = ["pydantic-ai-slim[openai]>=2.68,<3"]
 # (GHSA-mfx5-pc32-32m8). Slim 2.66 fixes eight advisories that affect 2.65 and
 # earlier (GHSA-m5vj-8mcw-82qx and others). Every extra above requires 2.68, the
 # first release whose model inference knows the google-decisions provider.
-harness = ["pydantic-ai-harness>=0.71,<0.72"]
+harness = ["pydantic-ai-harness>=0.79,<0.80"]
 # The Hindsight backend of ol_llm.memory. The client is generated from the
 # server's API, so it follows the deployed server's minor version
 # (ol-infrastructure src/bridge/lib/versions.py HINDSIGHT_VERSION).
