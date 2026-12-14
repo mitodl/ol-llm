@@ -29,10 +29,12 @@ identifiers go in metadata and never in tags or metric labels.
 for an anonymous one `anon-` followed by an HMAC-SHA256 of the session identifier under one
 platform-wide key. Emails, usernames, and raw session keys never leave the application.
 
-`anonymous_user_id(session_identifier)` builds the anonymous id from `OL_LLM_ANONYMOUS_ID_KEY`
-and raises `ValueError` when the key is unset. Each environment's key is in that
-environment's Vault at `secret-global/llm_anonymous_id` (field `key`), and the app's stack in
-ol-infrastructure delivers it as `OL_LLM_ANONYMOUS_ID_KEY`.
+`anonymous_user_id(session_identifier)` builds the anonymous id from the settings'
+`anonymous_id_key` and raises `ValueError` when it is unset. Settings read from the environment
+take it from `OL_LLM_ANONYMOUS_ID_KEY`; a host that builds its own `Settings` for `configure`
+passes `anonymous_id_key` itself. Each environment's key goes in that environment's Vault at
+`secret-global/llm_anonymous_id` (field `key`), and the app's stack in ol-infrastructure
+delivers it as `OL_LLM_ANONYMOUS_ID_KEY` (learn-ai first).
 
 The shared key lets the same identifier hash to the same id in every app. It is not enough for
 anonymous activity to join across apps: each app hashes its own session key, and two apps'
