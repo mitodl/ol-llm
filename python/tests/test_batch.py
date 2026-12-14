@@ -502,15 +502,32 @@ def test_the_probe_runs_only_when_rejections_read_as_the_requests() -> None:
 
 
 def test_an_accepted_probe_clears_a_run_that_opened_the_circuit() -> None:
-    _called, call = failing_on({row: row_rejected() for row in "abc"})
+    called, call = failing_on({row: row_rejected() for row in "abc"})
     breaker = CircuitBreaker(max_consecutive_rejections=3)
 
     with pytest.raises(BatchFailed) as caught:
-        process_batch(list("abcd"), call, Recorder(), breaker=breaker, probe="ok")
+        process_batch(
+            list("abcd"), call, Recorder(), chunk_size=4, breaker=breaker, probe="ok"
+        )
 
     report = caught.value.report
+    # The probe runs after the batch stops, and "d" is never called.
+    assert called == ["a", "b", "c", "ok"]
     assert report.circuit_opened_by is not None
     assert report.request_rejections == []
+
+
+def test_an_exception_from_the_probe_that_is_not_a_model_failure_propagates() -> None:
+    def call(row: str) -> str:
+        if row == "probe":
+            raise KeyError(row)
+        raise row_rejected()
+
+    recorder = Recorder()
+    with pytest.raises(KeyError):
+        process_batch(["bad"], call, recorder, probe="probe")
+
+    assert [chunk.failed[0].row for chunk in recorder.chunks] == ["bad"]
 
 
 def test_no_rows_are_reported_for_clearing_when_something_else_opened_it() -> None:

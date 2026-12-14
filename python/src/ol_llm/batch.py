@@ -459,8 +459,8 @@ def _request_accepted(
     """Whether ``call`` succeeds on a row the request is known to be accepted for.
 
     A bad request fails the same way on a second try, so retrying the rejected rows
-    cannot tell it apart from bad rows; a known-good row can. A failure of any kind
-    leaves the question open.
+    cannot tell it apart from bad rows; a known-good row can. An ``LLMError`` of any
+    kind leaves the question open; any other exception propagates, as a row's does.
     """
     try:
         call(probe)
@@ -507,12 +507,17 @@ def process_batch(  # noqa: PLR0913
     :param breaker: the circuit breaker; a new ``CircuitBreaker`` when omitted.
     :param logger: where to log chunk progress and row failures, e.g. Dagster's
         ``context.log``; this module's logger when omitted.
-    :param probe: a row the request is known to be accepted for, e.g. a short fixed
-        input. When the batch's row rejections read as rejections of the request
+    :param probe: a row the request is known to be accepted for, shaped like the
+        real rows (a probe far shorter than them would pass a request that only
+        rejects long inputs, and their rejections would be read as theirs). When
+        the batch's row rejections read as rejections of the request
         (``BatchReport.request_rejections``), ``call`` runs on it once, after the
-        last chunk is persisted; if it succeeds they are the rows' own and
-        ``request_rejections`` is empty. Without it, a batch whose only row is
-        rejected for its input reports that row as a request rejection every run.
+        last chunk is persisted, and its result is discarded. If it succeeds the
+        rejections are the rows' own and ``request_rejections`` is empty; if it
+        raises an ``LLMError`` they stay. It is not persisted or counted in the
+        report, but it is a real, traced model call. Without it, a batch whose
+        only row is rejected for its input reports that row as a request
+        rejection every run. ``None`` means no probe.
     :returns: what the batch did.
     :rtype: BatchReport
     :raises BatchFailed: if the circuit opened, or every attempted row failed.
