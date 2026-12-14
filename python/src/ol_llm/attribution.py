@@ -47,33 +47,47 @@ NO_ATTRIBUTION = Attribution()
 
 
 def anonymous_user_id(
-    session_identifier: str, *, settings: Settings | None = None
+    session_identifier: str,
+    *,
+    version: str | None = None,
+    settings: Settings | None = None,
 ) -> str:
     """Return the ``user_id`` for an anonymous user.
 
-    ``anon-`` followed by the hex HMAC-SHA256 of the session identifier under the
-    platform-wide key, so the same identifier gives the same id in every app and the
-    identifier (often the session cookie's value) can't be recovered from the id.
-    Two apps' ids for one visitor match only when both hash an identifier they
-    share; each app's own session key does not.
+    ``anon-v<version>-`` followed by the hex HMAC-SHA256 of the session identifier
+    under that version of the platform-wide key, so the same identifier gives the
+    same id in every app and the identifier (often the session cookie's value)
+    can't be recovered from the id. Two apps' ids for one visitor match only when
+    both hash an identifier they share under the same version; each app's own
+    session key does not.
+
+    While ``current`` moves to a new key, an app that wants a visitor's history
+    to join across the switch can record the id under the old version too, by
+    passing it as ``version``.
 
     :param session_identifier: what identifies the anonymous user to the app, e.g.
         the Django session key.
-    :param settings: the settings whose key to use; the configured ones when
+    :param version: the key version to hash under; the keyring's ``current`` when
+        omitted.
+    :param settings: the settings whose keyring to use; the configured ones when
         omitted.
     :returns: the pseudonymous id.
     :rtype: str
-    :raises ValueError: if the settings have no ``anonymous_id_key``
-        (``OL_LLM_ANONYMOUS_ID_KEY``).
+    :raises ValueError: if the settings have no ``anonymous_id_keyring``
+        (``OL_LLM_ANONYMOUS_ID_KEYRING``), or it has no key for ``version``.
     """
-    key = (settings or get_settings()).anonymous_id_key
-    if not key:
-        msg = "OL_LLM_ANONYMOUS_ID_KEY must be set to derive an anonymous user id"
+    keyring = (settings or get_settings()).anonymous_id_keyring
+    if keyring is None:
+        msg = "OL_LLM_ANONYMOUS_ID_KEYRING must be set to derive an anonymous user id"
+        raise ValueError(msg)
+    version = keyring.current if version is None else version
+    if (key := keyring.keys.get(version)) is None:
+        msg = f"The anonymous id keyring has no key version {version!r}"
         raise ValueError(msg)
     digest = hmac.new(
         key.encode(), session_identifier.encode(), hashlib.sha256
     ).hexdigest()
-    return f"{ANONYMOUS_USER_ID_PREFIX}{digest}"
+    return f"{ANONYMOUS_USER_ID_PREFIX}v{version}-{digest}"
 
 
 @dataclass(frozen=True, kw_only=True)
