@@ -5,6 +5,7 @@ import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from typing import NamedTuple
 
 import pytest
 from conftest import PromptLibrary
@@ -466,9 +467,28 @@ def test_rejected_rows_beside_another_outcome_are_not_reported(other: str) -> No
     assert report.request_rejections == []
 
 
+class Answer(NamedTuple):
+    """A call's result naming the model that answered, as LLMResult does."""
+
+    model: str
+
+
+def probing(
+    failures: dict[str, LLMError], answered_by: str | None = PRIMARY
+) -> tuple[list[str], Callable[[str], object]]:
+    """A call failing ``failures``' rows and answering the rest from ``answered_by``."""
+    called, fail = failing_on(failures)
+
+    def call(row: str) -> object:
+        text = fail(row)
+        return text if answered_by is None else Answer(answered_by)
+
+    return called, call
+
+
 def test_a_lone_rejected_row_is_its_own_once_the_probe_is_accepted() -> None:
     error = row_rejected()
-    called, call = failing_on({"bad": error})
+    called, call = probing({"bad": error})
 
     with pytest.raises(BatchFailed) as caught:
         process_batch(["bad"], call, Recorder(), probe="known-good")
@@ -485,7 +505,7 @@ def test_a_failed_probe_leaves_the_rejections_to_the_request(
     probe_error: Callable[[], LLMError],
 ) -> None:
     error = row_rejected()
-    _called, call = failing_on({"bad": error, "probe": probe_error()})
+    _called, call = probing({"bad": error, "probe": probe_error()})
 
     with pytest.raises(BatchFailed) as caught:
         process_batch(["bad"], call, Recorder(), probe="probe")
@@ -493,8 +513,34 @@ def test_a_failed_probe_leaves_the_rejections_to_the_request(
     assert caught.value.report.request_rejections == [RowFailure("bad", error)]
 
 
+@pytest.mark.parametrize("answered_by", [FALLBACK, None])
+def test_a_probe_another_model_or_no_model_answered_leaves_the_rejections(
+    answered_by: str | None,
+) -> None:
+    # A fallback answering while the primary is rate limited, or a result that
+    # does not say who answered, shows nothing about the primary's request.
+    error = row_rejected()
+    _called, call = probing({"bad": error}, answered_by=answered_by)
+
+    with pytest.raises(BatchFailed) as caught:
+        process_batch(["bad"], call, Recorder(), probe="probe")
+
+    assert caught.value.report.request_rejections == [RowFailure("bad", error)]
+
+
+def test_the_probe_clears_only_the_rejections_from_the_model_that_answered() -> None:
+    primary = row_rejected()
+    fallback = LLMRejected("bad row", use_case="s", model=FALLBACK, status_code=400)
+    _called, call = probing({"a": primary, "b": fallback})
+
+    with pytest.raises(BatchFailed) as caught:
+        process_batch(list("ab"), call, Recorder(), probe="probe")
+
+    assert caught.value.report.request_rejections == [RowFailure("b", fallback)]
+
+
 def test_the_probe_runs_only_when_rejections_read_as_the_requests() -> None:
-    called, call = failing_on({"a": row_rejected()})
+    called, call = probing({"a": row_rejected()})
 
     process_batch(list("ab"), call, Recorder(), probe="probe")
 
@@ -502,7 +548,7 @@ def test_the_probe_runs_only_when_rejections_read_as_the_requests() -> None:
 
 
 def test_an_accepted_probe_clears_a_run_that_opened_the_circuit() -> None:
-    called, call = failing_on({row: row_rejected() for row in "abc"})
+    called, call = probing({row: row_rejected() for row in "abc"})
     breaker = CircuitBreaker(max_consecutive_rejections=3)
 
     with pytest.raises(BatchFailed) as caught:
@@ -515,6 +561,21 @@ def test_an_accepted_probe_clears_a_run_that_opened_the_circuit() -> None:
     assert called == ["a", "b", "c", "ok"]
     assert report.circuit_opened_by is not None
     assert report.request_rejections == []
+
+
+def test_the_probe_runs_on_a_worker_when_the_rows_do() -> None:
+    threads: dict[str, threading.Thread] = {}
+    _called, rows_call = probing({"bad": row_rejected()})
+
+    def call(row: str) -> object:
+        threads[row] = threading.current_thread()
+        return rows_call(row)
+
+    with pytest.raises(BatchFailed) as caught:
+        process_batch(["bad"], call, Recorder(), max_workers=2, probe="probe")
+
+    assert threads["probe"] is not threading.current_thread()
+    assert caught.value.report.request_rejections == []
 
 
 def test_an_exception_from_the_probe_that_is_not_a_model_failure_propagates() -> None:
