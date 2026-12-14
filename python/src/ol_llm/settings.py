@@ -76,6 +76,9 @@ class Settings:
         or ``llama-server``. ``/v1/systemone`` is added to it, so a host on another
         path (OpenRouter's ``/api/alpha/decisions``) does not fit.
     :param systemone_api_key: the bearer token that server wants, if any.
+    :param anonymous_id_key: the platform-wide key ``anonymous_user_id`` hashes an
+        anonymous user's session identifier under, so the same identifier gives the
+        same id in every app.
     """
 
     environment: str
@@ -86,6 +89,7 @@ class Settings:
     typesafe_api_key: str | None = field(default=None, repr=False)
     systemone_base_url: str | None = None
     systemone_api_key: str | None = field(default=None, repr=False)
+    anonymous_id_key: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Reject an empty environment and routes for unknown families.
@@ -116,7 +120,8 @@ class Settings:
         ``OL_LLM_ENVIRONMENT`` is required. A gateway route for a family is set by
         ``OL_LLM_GATEWAY_<FAMILY>_BASE_URL`` and ``OL_LLM_GATEWAY_<FAMILY>_API_KEY``
         together. The decision model servers are ``OL_LLM_AZURE_DECISION_ENDPOINT``,
-        ``OL_LLM_SYSTEMONE_BASE_URL`` and ``OL_LLM_SYSTEMONE_API_KEY``.
+        ``OL_LLM_SYSTEMONE_BASE_URL`` and ``OL_LLM_SYSTEMONE_API_KEY``. The key for
+        anonymous user ids is ``OL_LLM_ANONYMOUS_ID_KEY``.
 
         :param environ: the environment to read; ``os.environ`` when omitted.
         :returns: the settings.
@@ -145,6 +150,7 @@ class Settings:
             azure_decision_endpoint=env.get(f"{_ENV_PREFIX}_AZURE_DECISION_ENDPOINT"),
             systemone_base_url=env.get(f"{_ENV_PREFIX}_SYSTEMONE_BASE_URL"),
             systemone_api_key=env.get(f"{_ENV_PREFIX}_SYSTEMONE_API_KEY"),
+            anonymous_id_key=env.get(f"{_ENV_PREFIX}_ANONYMOUS_ID_KEY"),
         )
 
 

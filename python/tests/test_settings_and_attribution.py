@@ -1,5 +1,10 @@
 import pytest
-from ol_llm.attribution import Attribution, degraded_metadata, trace_fields
+from ol_llm.attribution import (
+    Attribution,
+    anonymous_user_id,
+    degraded_metadata,
+    trace_fields,
+)
 from ol_llm.policy import CallPolicy, UseCase
 from ol_llm.settings import GatewayRoute, Settings, configure, get_settings
 
@@ -123,3 +128,40 @@ def test_an_async_azure_token_provider_is_refused() -> None:
 
     with pytest.raises(ValueError, match="must be synchronous"):
         Settings(environment="ci", azure_ad_token_provider=token)  # type: ignore[arg-type]
+
+
+# The widely published HMAC-SHA256 example (key "key"), so the expected id does not
+# come from the code under test
+HMAC_VECTOR_MESSAGE = "The quick brown fox jumps over the lazy dog"
+HMAC_VECTOR_DIGEST = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+
+
+def test_anonymous_user_id_is_a_keyed_hash_of_the_session() -> None:
+    settings = Settings(environment="ci", anonymous_id_key="key")
+
+    assert anonymous_user_id(HMAC_VECTOR_MESSAGE, settings=settings) == (
+        f"anon-{HMAC_VECTOR_DIGEST}"
+    )
+
+
+def test_anonymous_user_id_reads_the_configured_key() -> None:
+    configure(Settings(environment="ci", anonymous_id_key="key"))
+
+    assert anonymous_user_id(HMAC_VECTOR_MESSAGE) == f"anon-{HMAC_VECTOR_DIGEST}"
+
+
+def test_anonymous_id_key_is_read_from_the_environment() -> None:
+    settings = Settings.from_env(
+        {"OL_LLM_ENVIRONMENT": "qa", "OL_LLM_ANONYMOUS_ID_KEY": "platform-key"}
+    )
+
+    assert settings.anonymous_id_key == "platform-key"
+    assert "platform-key" not in repr(settings)
+
+
+@pytest.mark.parametrize("key", [None, ""])
+def test_anonymous_user_id_needs_a_key(key: str | None) -> None:
+    with pytest.raises(ValueError, match="OL_LLM_ANONYMOUS_ID_KEY"):
+        anonymous_user_id(
+            "session", settings=Settings(environment="ci", anonymous_id_key=key)
+        )
