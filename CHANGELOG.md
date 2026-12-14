@@ -6,6 +6,22 @@ All notable changes to ol-llm are recorded here. The format follows
 
 <!-- scriv-insert-here -->
 
+<a id='changelog-0.0.24'></a>
+## [0.0.24] - 2026-12-14
+
+### Added
+
+- `geval` builds Opik's GEval on the judge with evaluation steps the app writes, so every run
+  scores on the same steps instead of ones the judge writes per process. It shows the judge
+  the item's inputs under the labels the app gives them (#136).
+- `answer_relevance` takes `require_context=False` to score an item with no context on its
+  input and output alone (#136).
+
+### Fixed
+
+- A model built without `settings=` keeps the environment of the settings configured when it was built, and an agent over it traces its root under that environment as well as its model spans. Before, a module-level agent run after `configure` named another environment traced its root under the new environment and its `invoke_agent` and `chat` spans under the old one. An agent that `agent_over` builds per run over a module-level model now takes the model's environment for both, where it took the one configured at the run (#135).
+- `build_model` now reads the configured settings under `override_models` too. A test that builds a model there without `settings=` needs `OL_LLM_ENVIRONMENT` set or `configure` called, even with tracing off. Running it through `ol_llm.run` already needed them; a test that called `agent.run` directly did not (#135).
+
 <a id='changelog-0.0.23'></a>
 ## [0.0.23] - 2026-12-10
 
