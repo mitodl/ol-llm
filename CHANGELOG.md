@@ -6,6 +6,15 @@ All notable changes to ol-llm are recorded here. The format follows
 
 <!-- scriv-insert-here -->
 
+<a id='changelog-0.0.25'></a>
+## [0.0.25] - 2026-12-14
+
+### Added
+
+- `anonymous_user_id(session_identifier)` returns the `user_id` for an anonymous user: `anon-v<version>-` and the HMAC-SHA256 of the identifier under that version of the platform-wide key, so every app derives anonymous ids the same way and the key can rotate without every app switching at once. The keys are `Settings.anonymous_id_keyring`, an `AnonymousIdKeyring` of numbered keys and the `current` version new ids use, read from the JSON `OL_LLM_ANONYMOUS_ID_KEYRING` when settings come from the environment; a host that builds its own `Settings` passes it. `version=` hashes under an older key, to record a visitor's id on both sides of a rotation. It raises `ValueError` when no keyring is set. learn-ai's `anonymize_ident` hashes the same way under its `SECRET_KEY`, with no version in the id, so its anonymous ids change when it switches to this. `docs/attribution.md` describes the rotation. (#141, #143)
+
+- `process_batch` takes an optional `probe`, a row shaped like the real ones that the request is known to be accepted for. When the batch's row rejections (400, 413 or 422) read as rejections of the request, it calls the probe once after the last chunk, on a worker when the rows ran on workers. If that succeeds, the rejections from the model that answered it (the result's `model`, as on `LLMResult` and `EmbedResult`) leave `BatchReport.request_rejections`, so a run whose only row is rejected for its input can record it as a row failure instead of retrying it every run. A fallback's answer does not clear the primary's rejections, and a result with no `model` or a probe that raises an `LLMError` clears none. (#142)
+
 <a id='changelog-0.0.24'></a>
 ## [0.0.24] - 2026-12-14
 
