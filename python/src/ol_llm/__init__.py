@@ -77,6 +77,7 @@ from ol_llm.prompts import (
     promote_prompt,
 )
 from ol_llm.settings import (
+    AnonymousIdKeyring,
     GatewayRoute,
     Settings,
     configure,
@@ -143,6 +144,7 @@ _EXTRA_MODULES = {
 }
 
 __all__ = [
+    "AnonymousIdKeyring",
     "Attribution",
     "BatchFailed",
     "BatchKeys",

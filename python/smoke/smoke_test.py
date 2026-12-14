@@ -131,7 +131,7 @@ os.environ.update(
         "OPIK_KEYCLOAK_TOKEN_URL": f"{base}{TOKEN_PATH}",
         "OPIK_KEYCLOAK_CLIENT_ID": "ol-llm-smoke",
         "OPIK_KEYCLOAK_CLIENT_SECRET": "smoke",
-        "OL_LLM_ANONYMOUS_ID_KEY": "key",
+        "OL_LLM_ANONYMOUS_ID_KEYRING": '{"current": "1", "keys": {"1": "key"}}',
         # Nothing listens on the discard port, so if the analytics default regresses
         # the events opik reports during the run fail locally instead of reaching
         # Comet from CI.
@@ -421,10 +421,12 @@ def memory_without_its_extra() -> list[str]:
     return failures
 
 
-def anonymous_user_id_from_the_env_key() -> list[str]:
-    """anonymous_user_id hashes with HMAC-SHA256 under OL_LLM_ANONYMOUS_ID_KEY."""
+def anonymous_user_id_from_the_env_keyring() -> list[str]:
+    """anonymous_user_id hashes with HMAC-SHA256 under OL_LLM_ANONYMOUS_ID_KEYRING."""
     # HMAC-SHA256 of the pangram under the key "key", the widely published example.
-    expected = "anon-f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+    expected = (
+        "anon-v1-f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
+    )
     got = ol_llm.anonymous_user_id("The quick brown fox jumps over the lazy dog")
     return [] if got == expected else [f"anonymous_user_id returned {got!r}"]
 
@@ -438,7 +440,7 @@ def main() -> int:
     failures += check()
     failures += failed_task()
     failures += memory_without_its_extra()
-    failures += anonymous_user_id_from_the_env_key()
+    failures += anonymous_user_id_from_the_env_keyring()
     if imported := [name for name in DROPPED if name in sys.modules]:
         failures.append(f"dropped packages were imported: {imported}")
     if sentry_sdk.get_client().dsn is not None:

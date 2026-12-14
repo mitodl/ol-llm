@@ -19,6 +19,7 @@ on any other System One server. TypeSafe's key is ``TYPESAFE_API_KEY``.
 """
 
 import inspect
+import json
 import os
 import threading
 from collections.abc import Callable, Mapping
@@ -45,6 +46,60 @@ class GatewayRoute:
 
     base_url: str
     api_key: str = field(repr=False)
+
+
+@dataclass(frozen=True, kw_only=True)
+class AnonymousIdKeyring:
+    """The versioned platform-wide keys anonymous user ids are hashed under.
+
+    New ids are made under ``current``, and each id names the version it was made
+    under, so a rotation can add a key everywhere first and then move ``current``
+    without every app switching at once: an id from either side of the switch
+    says which key made it.
+
+    :param current: the version new ids are made under.
+    :param keys: version to key. A version is a decimal number, e.g. ``"1"``.
+    :raises ValueError: if ``current`` names no key, a version is not a decimal
+        number, or a key is empty.
+    """
+
+    current: str
+    keys: Mapping[str, str] = field(repr=False)
+
+    def __post_init__(self) -> None:
+        """Refuse a keyring that cannot make or name an id."""
+        if not all(version.isdecimal() and version.isascii() for version in self.keys):
+            msg = "AnonymousIdKeyring versions must be decimal numbers, e.g. '1'"
+            raise ValueError(msg)
+        if not all(self.keys.values()):
+            msg = "AnonymousIdKeyring keys must not be empty"
+            raise ValueError(msg)
+        if self.current not in self.keys:
+            msg = f"AnonymousIdKeyring.current {self.current!r} names no key"
+            raise ValueError(msg)
+
+    @classmethod
+    def from_json(cls, text: str) -> "AnonymousIdKeyring":
+        """Read a keyring from ``{"current": "1", "keys": {"1": "..."}}``.
+
+        :param text: the JSON object, e.g. ``OL_LLM_ANONYMOUS_ID_KEYRING``.
+        :returns: the keyring.
+        :rtype: AnonymousIdKeyring
+        :raises ValueError: if it is not that shape, or the keyring is invalid.
+        """
+        data = json.loads(text)
+        if (
+            not isinstance(data, dict)
+            or not isinstance(data.get("current"), str)
+            or not isinstance(keys := data.get("keys"), dict)
+            or not all(isinstance(key, str) for key in keys.values())
+        ):
+            msg = (
+                "An anonymous id keyring must be a JSON object with a string "
+                '"current" and a "keys" object of strings'
+            )
+            raise ValueError(msg)
+        return cls(current=data["current"], keys=keys)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -76,9 +131,9 @@ class Settings:
         or ``llama-server``. ``/v1/systemone`` is added to it, so a host on another
         path (OpenRouter's ``/api/alpha/decisions``) does not fit.
     :param systemone_api_key: the bearer token that server wants, if any.
-    :param anonymous_id_key: the platform-wide key ``anonymous_user_id`` hashes an
-        anonymous user's session identifier under, so the same identifier gives the
-        same id in every app.
+    :param anonymous_id_keyring: the platform-wide keys ``anonymous_user_id``
+        hashes an anonymous user's session identifier under, so the same identifier
+        gives the same id in every app.
     """
 
     environment: str
@@ -89,7 +144,7 @@ class Settings:
     typesafe_api_key: str | None = field(default=None, repr=False)
     systemone_base_url: str | None = None
     systemone_api_key: str | None = field(default=None, repr=False)
-    anonymous_id_key: str | None = field(default=None, repr=False)
+    anonymous_id_keyring: AnonymousIdKeyring | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         """Reject an empty environment and routes for unknown families.
@@ -120,14 +175,15 @@ class Settings:
         ``OL_LLM_ENVIRONMENT`` is required. A gateway route for a family is set by
         ``OL_LLM_GATEWAY_<FAMILY>_BASE_URL`` and ``OL_LLM_GATEWAY_<FAMILY>_API_KEY``
         together. The decision model servers are ``OL_LLM_AZURE_DECISION_ENDPOINT``,
-        ``OL_LLM_SYSTEMONE_BASE_URL`` and ``OL_LLM_SYSTEMONE_API_KEY``. The key for
-        anonymous user ids is ``OL_LLM_ANONYMOUS_ID_KEY``.
+        ``OL_LLM_SYSTEMONE_BASE_URL`` and ``OL_LLM_SYSTEMONE_API_KEY``. The keys for
+        anonymous user ids are ``OL_LLM_ANONYMOUS_ID_KEYRING``, a JSON object read
+        by ``AnonymousIdKeyring.from_json``.
 
         :param environ: the environment to read; ``os.environ`` when omitted.
         :returns: the settings.
         :rtype: Settings
-        :raises ValueError: if ``OL_LLM_ENVIRONMENT`` is unset, or a route has a base
-            URL without a key or the reverse.
+        :raises ValueError: if ``OL_LLM_ENVIRONMENT`` is unset, a route has a base
+            URL without a key or the reverse, or the keyring is invalid.
         """
         env = os.environ if environ is None else environ
         if not (environment := env.get(f"{_ENV_PREFIX}_ENVIRONMENT")):
@@ -150,7 +206,11 @@ class Settings:
             azure_decision_endpoint=env.get(f"{_ENV_PREFIX}_AZURE_DECISION_ENDPOINT"),
             systemone_base_url=env.get(f"{_ENV_PREFIX}_SYSTEMONE_BASE_URL"),
             systemone_api_key=env.get(f"{_ENV_PREFIX}_SYSTEMONE_API_KEY"),
-            anonymous_id_key=env.get(f"{_ENV_PREFIX}_ANONYMOUS_ID_KEY"),
+            anonymous_id_keyring=(
+                AnonymousIdKeyring.from_json(keyring)
+                if (keyring := env.get(f"{_ENV_PREFIX}_ANONYMOUS_ID_KEYRING"))
+                else None
+            ),
         )
 
 

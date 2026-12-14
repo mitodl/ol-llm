@@ -26,15 +26,34 @@ Tags carry only `app`, `use_case`, `environment`, and `model_status`. User, thre
 identifiers go in metadata and never in tags or metric labels.
 
 `user_id` is pseudonymous and stable: the platform's global user id for a signed-in user, and
-for an anonymous one `anon-` followed by an HMAC-SHA256 of the session identifier under one
-platform-wide key. Emails, usernames, and raw session keys never leave the application.
+for an anonymous one `anon-v<version>-` followed by an HMAC-SHA256 of the session identifier
+under that version of the platform-wide key. Emails, usernames, and raw session keys never
+leave the application.
 
 `anonymous_user_id(session_identifier)` builds the anonymous id from the settings'
-`anonymous_id_key` and raises `ValueError` when it is unset. Settings read from the environment
-take it from `OL_LLM_ANONYMOUS_ID_KEY`; a host that builds its own `Settings` for `configure`
-passes `anonymous_id_key` itself. Each environment's key goes in that environment's Vault at
-`secret-global/llm_anonymous_id` (field `key`), and the app's stack in ol-infrastructure
-delivers it as `OL_LLM_ANONYMOUS_ID_KEY` (learn-ai first).
+`anonymous_id_keyring` and raises `ValueError` when it is unset. Settings read from the
+environment take it from `OL_LLM_ANONYMOUS_ID_KEYRING`, a JSON object such as
+`{"current": "1", "keys": {"1": "..."}}`; a host that builds its own `Settings` for `configure`
+passes an `AnonymousIdKeyring` itself. Each environment's keyring goes in that environment's
+Vault at `secret-global/llm_anonymous_id`, with the same two fields, and the app's stack in
+ol-infrastructure delivers it as `OL_LLM_ANONYMOUS_ID_KEYRING` (learn-ai first).
+
+### Rotating the key
+
+New ids are hashed under `current`, and each names its version, so a rotation does not need
+every app to switch at once:
+
+1. Add the new key under the next version, leaving `current` alone. Nothing changes yet.
+2. Once every app has the new keyring, move `current` to the new version. Each app picks it up
+   on its next refresh of the secret (about an hour for a Vault static secret).
+
+Every anonymous visitor's id changes at step 2, wherever the id goes (Opik, PostHog, the LLM
+proxy). An app that wants a visitor's history to join across the switch can also record the
+id under the old version, `anonymous_user_id(identifier, version="1")`, until the old key is
+removed. While apps pick up step 2, two apps can mint ids under different versions for the
+same identifier; the version in the id shows which. HMAC is one way, so a leaked key lets its
+holder compute the id for a session identifier they already have, not recover one from an id.
+Rotate after a leak, not on a schedule.
 
 The shared key lets the same identifier hash to the same id in every app. It is not enough for
 anonymous activity to join across apps: each app hashes its own session key, and two apps'
@@ -50,7 +69,7 @@ the same way, per API shape:
 | Variable | Meaning |
 | --- | --- |
 | `OL_LLM_ENVIRONMENT` | required; e.g. `ci`, `qa`, `production` |
-| `OL_LLM_ANONYMOUS_ID_KEY` | the platform-wide key for anonymous user ids; required by `anonymous_user_id` |
+| `OL_LLM_ANONYMOUS_ID_KEYRING` | the platform-wide versioned keys for anonymous user ids, as JSON `{"current": "1", "keys": {"1": "..."}}`; required by `anonymous_user_id` |
 | `OL_LLM_GATEWAY_OPENAI_BASE_URL`, `OL_LLM_GATEWAY_OPENAI_API_KEY` | send `openai`, `openai-chat`, and `openai-responses` models through this OpenAI-format route |
 | `OL_LLM_GATEWAY_ANTHROPIC_BASE_URL`, `OL_LLM_GATEWAY_ANTHROPIC_API_KEY` | send `anthropic` models through this Anthropic-format route |
 

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from ol_llm.attribution import (
     Attribution,
@@ -6,7 +8,13 @@ from ol_llm.attribution import (
     trace_fields,
 )
 from ol_llm.policy import CallPolicy, UseCase
-from ol_llm.settings import GatewayRoute, Settings, configure, get_settings
+from ol_llm.settings import (
+    AnonymousIdKeyring,
+    GatewayRoute,
+    Settings,
+    configure,
+    get_settings,
+)
 
 TUTOR = UseCase(
     app="learn-ai", name="tutor", profile="request", model="openai:gpt-4o-mini"
@@ -136,32 +144,81 @@ HMAC_VECTOR_MESSAGE = "The quick brown fox jumps over the lazy dog"
 HMAC_VECTOR_DIGEST = "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"
 
 
+KEYRING = AnonymousIdKeyring(current="1", keys={"1": "key"})
+
+
 def test_anonymous_user_id_is_a_keyed_hash_of_the_session() -> None:
-    settings = Settings(environment="ci", anonymous_id_key="key")
+    settings = Settings(environment="ci", anonymous_id_keyring=KEYRING)
 
     assert anonymous_user_id(HMAC_VECTOR_MESSAGE, settings=settings) == (
-        f"anon-{HMAC_VECTOR_DIGEST}"
+        f"anon-v1-{HMAC_VECTOR_DIGEST}"
     )
 
 
-def test_anonymous_user_id_reads_the_configured_key() -> None:
-    configure(Settings(environment="ci", anonymous_id_key="key"))
+def test_anonymous_user_id_reads_the_configured_keyring() -> None:
+    configure(Settings(environment="ci", anonymous_id_keyring=KEYRING))
 
-    assert anonymous_user_id(HMAC_VECTOR_MESSAGE) == f"anon-{HMAC_VECTOR_DIGEST}"
+    assert anonymous_user_id(HMAC_VECTOR_MESSAGE) == f"anon-v1-{HMAC_VECTOR_DIGEST}"
 
 
-def test_anonymous_id_key_is_read_from_the_environment() -> None:
+def test_anonymous_user_id_hashes_under_the_current_or_a_named_version() -> None:
+    keyring = AnonymousIdKeyring(current="2", keys={"1": "key", "2": "next-key"})
+    settings = Settings(environment="ci", anonymous_id_keyring=keyring)
+
+    current = anonymous_user_id(HMAC_VECTOR_MESSAGE, settings=settings)
+    previous = anonymous_user_id(HMAC_VECTOR_MESSAGE, version="1", settings=settings)
+
+    assert current.startswith("anon-v2-")
+    assert current != f"anon-v2-{HMAC_VECTOR_DIGEST}"
+    assert previous == f"anon-v1-{HMAC_VECTOR_DIGEST}"
+
+
+def test_anonymous_user_id_refuses_a_version_with_no_key() -> None:
+    settings = Settings(environment="ci", anonymous_id_keyring=KEYRING)
+
+    with pytest.raises(ValueError, match="no key version '3'"):
+        anonymous_user_id("session", version="3", settings=settings)
+
+
+def test_anonymous_id_keyring_is_read_from_the_environment() -> None:
     settings = Settings.from_env(
-        {"OL_LLM_ENVIRONMENT": "qa", "OL_LLM_ANONYMOUS_ID_KEY": "platform-key"}
+        {
+            "OL_LLM_ENVIRONMENT": "qa",
+            "OL_LLM_ANONYMOUS_ID_KEYRING": json.dumps(
+                {"current": "2", "keys": {"1": "old-key", "2": "platform-key"}}
+            ),
+        }
     )
 
-    assert settings.anonymous_id_key == "platform-key"
+    assert settings.anonymous_id_keyring == AnonymousIdKeyring(
+        current="2", keys={"1": "old-key", "2": "platform-key"}
+    )
     assert "platform-key" not in repr(settings)
+    assert "platform-key" not in repr(settings.anonymous_id_keyring)
 
 
-@pytest.mark.parametrize("key", [None, ""])
-def test_anonymous_user_id_needs_a_key(key: str | None) -> None:
-    with pytest.raises(ValueError, match="OL_LLM_ANONYMOUS_ID_KEY"):
-        anonymous_user_id(
-            "session", settings=Settings(environment="ci", anonymous_id_key=key)
-        )
+@pytest.mark.parametrize("keyring", [None, ""])
+def test_anonymous_user_id_needs_a_keyring(keyring: str | None) -> None:
+    environ = {"OL_LLM_ENVIRONMENT": "ci"}
+    if keyring is not None:
+        environ["OL_LLM_ANONYMOUS_ID_KEYRING"] = keyring
+
+    with pytest.raises(ValueError, match="OL_LLM_ANONYMOUS_ID_KEYRING"):
+        anonymous_user_id("session", settings=Settings.from_env(environ))
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("not json", "Expecting value"),
+        ('["1"]', "JSON object"),
+        ('{"current": 1, "keys": {"1": "k"}}', "JSON object"),
+        ('{"current": "1", "keys": {"1": 2}}', "JSON object"),
+        ('{"current": "2", "keys": {"1": "k"}}', "names no key"),
+        ('{"current": "a", "keys": {"a": "k"}}', "decimal numbers"),
+        ('{"current": "1", "keys": {"1": ""}}', "must not be empty"),
+    ],
+)
+def test_a_malformed_keyring_is_refused(text: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        AnonymousIdKeyring.from_json(text)
