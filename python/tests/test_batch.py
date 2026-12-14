@@ -466,6 +466,53 @@ def test_rejected_rows_beside_another_outcome_are_not_reported(other: str) -> No
     assert report.request_rejections == []
 
 
+def test_a_lone_rejected_row_is_its_own_once_the_probe_is_accepted() -> None:
+    error = row_rejected()
+    called, call = failing_on({"bad": error})
+
+    with pytest.raises(BatchFailed) as caught:
+        process_batch(["bad"], call, Recorder(), probe="known-good")
+
+    report = caught.value.report
+    assert called == ["bad", "known-good"]
+    assert report.failures == [RowFailure("bad", error)]
+    assert report.request_rejections == []
+    assert report.failures[0].retry_next_run is False
+
+
+@pytest.mark.parametrize("probe_error", [row_rejected, unavailable])
+def test_a_failed_probe_leaves_the_rejections_to_the_request(
+    probe_error: Callable[[], LLMError],
+) -> None:
+    error = row_rejected()
+    _called, call = failing_on({"bad": error, "probe": probe_error()})
+
+    with pytest.raises(BatchFailed) as caught:
+        process_batch(["bad"], call, Recorder(), probe="probe")
+
+    assert caught.value.report.request_rejections == [RowFailure("bad", error)]
+
+
+def test_the_probe_runs_only_when_rejections_read_as_the_requests() -> None:
+    called, call = failing_on({"a": row_rejected()})
+
+    process_batch(list("ab"), call, Recorder(), probe="probe")
+
+    assert called == ["a", "b"]
+
+
+def test_an_accepted_probe_clears_a_run_that_opened_the_circuit() -> None:
+    _called, call = failing_on({row: row_rejected() for row in "abc"})
+    breaker = CircuitBreaker(max_consecutive_rejections=3)
+
+    with pytest.raises(BatchFailed) as caught:
+        process_batch(list("abcd"), call, Recorder(), breaker=breaker, probe="ok")
+
+    report = caught.value.report
+    assert report.circuit_opened_by is not None
+    assert report.request_rejections == []
+
+
 def test_no_rows_are_reported_for_clearing_when_something_else_opened_it() -> None:
     _called, call = failing_on({"a": row_rejected(), "b": rejected()})
 
