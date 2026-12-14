@@ -573,7 +573,8 @@ class PolicyModel(WrapperModel):
         :param build: builds the same provider model again, once for each event
             loop requests run on; ``None`` sends every request to ``wrapped``.
         :param environment: the environment of the settings the model was built
-            with, for its agent's spans; ``None`` takes the configured settings'.
+            with, for its agent's spans and its runs' root traces; ``None`` takes
+            the configured settings' when each is made.
         """
         super().__init__(wrapped)
         self.use_case = use_case.name
@@ -1381,10 +1382,12 @@ def build_model(use_case: UseCase, *, settings: Settings | None = None) -> Model
     entries = catalog_entries(use_case, kind=None)
     policy = resolve_policy(use_case)
     override = _model_override.get()
+    # The model records the environment of the settings it is built under: its
+    # agent's spans take that one at build time, so its runs' root traces have
+    # to as well, even after configure names another.
+    settings = settings or get_settings()
     factory = (
-        None
-        if override is not None
-        else provider_factory(use_case, policy, settings or get_settings())
+        None if override is not None else provider_factory(use_case, policy, settings)
     )
     models = [
         PolicyModel(
@@ -1395,7 +1398,7 @@ def build_model(use_case: UseCase, *, settings: Settings | None = None) -> Model
             policy=policy,
             # An override's models are the test's own and are not rebuilt.
             build=None if factory is None else partial(_infer, model_id, factory),
-            environment=None if settings is None else settings.environment,
+            environment=settings.environment,
         )
         for model_id, entry in zip(use_case.model_ids, entries, strict=True)
     ]
@@ -1423,8 +1426,8 @@ def model_environment(model: Model) -> str | None:
     """Return the environment of the settings a model was built with.
 
     :param model: a model from ``build_model``.
-    :returns: the environment, or ``None`` when the model was built with the
-        configured settings.
+    :returns: the environment, or ``None`` for a ``PolicyModel`` built without
+        one (e.g. by ``ol_llm.testing.policy_model``).
     :rtype: str | None
     :raises TypeError: if the model did not come from ``build_model``.
     """

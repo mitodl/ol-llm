@@ -211,6 +211,27 @@ def test_an_agent_built_after_reconfiguring_traces_the_new_environment(
     } == set(environments.items())
 
 
+def test_an_agent_built_before_reconfiguring_keeps_its_environment(
+    exported: InMemorySpanExporter,
+) -> None:
+    configure(Settings(environment="qa"))
+    agent = agent_for(SUMMARY, replying("a summary"))
+    configure(Settings(environment="production"))
+
+    with opik.record_traces_locally() as storage:
+        run_sync(agent, "summarize")
+        [trace] = storage.trace_trees
+    tracing.flush()
+
+    spans = exported.get_finished_spans()
+    assert any(span.name.startswith("invoke_agent") for span in spans)
+    assert any(span.name.startswith("chat ") for span in spans)
+    assert trace.environment == "qa"
+    assert {
+        span.resource.attributes.get(DEPLOYMENT_ENVIRONMENT_NAME) for span in spans
+    } == {"qa"}
+
+
 @pytest.mark.parametrize("via_model", [False, True])
 def test_explicit_settings_name_the_environment_without_configured_settings(
     monkeypatch: pytest.MonkeyPatch,
