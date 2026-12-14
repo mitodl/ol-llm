@@ -294,10 +294,13 @@ class BatchReport(Generic[RowT]):
     :param circuit_opened_by: the error that opened the circuit, if it opened.
     :param request_rejections: when a run of row rejections opened the circuit,
         the failures in that run; when every row the batch attempted was rejected
-        for its input, too few to open it, all of them. The request was most likely
-        wrong for every row (e.g. a parameter the model no longer takes), but each
-        was persisted as a row not to retry, and fixing the request does not change
-        the row's key. Clear their skip marks once the request is fixed.
+        for its input, too few to open it, all of them (a batch whose only row was
+        rejected included). The request was most likely wrong for every row (e.g. a
+        parameter the model no longer takes), but each was persisted as a row not to
+        retry, and fixing the request does not change the row's key. Clear their
+        skip marks once the request is fixed. When ``process_batch`` was given a
+        ``probe`` row and the call on it succeeded, the request is accepted by the
+        model that answered, so its rejections are their rows' own and are left out.
     """
 
     succeeded: int
@@ -450,6 +453,46 @@ def _request_rejections(
     return []
 
 
+def _unproven_rejections(
+    rejections: list[RowFailure[RowT]],
+    run_probe: Callable[[], object],
+    log: logging.Logger,
+) -> list[RowFailure[RowT]]:
+    """Return the rejections a call on a known-good row does not show are the rows'.
+
+    A bad request fails the same way on a second try, so retrying the rejected rows
+    cannot tell it apart from bad rows; a known-good row can. Its success settles
+    only the rejections from the model that answered it: a fallback answering while
+    the primary is rate limited says nothing about the primary's request. A result
+    that names no ``model`` (``LLMResult`` and ``EmbedResult`` do) settles none, and
+    an ``LLMError`` leaves the question open; any other exception propagates, as a
+    row's does.
+    """
+    try:
+        result = run_probe()
+    except LLMError as error:
+        log.warning(
+            "The probe row failed too (%s: %s), so the row rejections stay "
+            "rejections of the request",
+            type(error).__name__,
+            error,
+        )
+        return rejections
+    answered_by = getattr(result, "model", None)
+    unproven = [
+        failure
+        for failure in rejections
+        if not isinstance(answered_by, str) or failure.error.model != answered_by
+    ]
+    log.info(
+        "The probe row succeeded on %s, so %d of %d row rejections are the rows' own",
+        answered_by,
+        len(rejections) - len(unproven),
+        len(rejections),
+    )
+    return unproven
+
+
 def process_batch(  # noqa: PLR0913
     rows: Iterable[RowT],
     call: Callable[[RowT], ResultT],
@@ -459,6 +502,7 @@ def process_batch(  # noqa: PLR0913
     max_workers: int = 1,
     breaker: CircuitBreaker | None = None,
     logger: logging.Logger | None = None,
+    probe: RowT | None = None,
 ) -> BatchReport[RowT]:
     """Call ``call`` on every row, persisting each chunk as soon as it finishes.
 
@@ -480,6 +524,18 @@ def process_batch(  # noqa: PLR0913
     :param breaker: the circuit breaker; a new ``CircuitBreaker`` when omitted.
     :param logger: where to log chunk progress and row failures, e.g. Dagster's
         ``context.log``; this module's logger when omitted.
+    :param probe: a row the request is known to be accepted for, shaped like the
+        real rows (a probe far shorter than them would pass a request that only
+        rejects long inputs, and their rejections would be read as theirs). When
+        the batch's row rejections read as rejections of the request
+        (``BatchReport.request_rejections``), ``call`` runs on it once, after the
+        last chunk is persisted, on a worker when ``max_workers`` is more than 1.
+        If it succeeds, the rejections from the model that answered it (the
+        result's ``model``) are the rows' own and leave ``request_rejections``; a
+        result with no ``model`` clears none, and an ``LLMError`` leaves them all.
+        It is not persisted or counted in the report, but it is a real, traced
+        model call. Without it, a batch whose only row is rejected for its input
+        reports that row as a request rejection every run. ``None`` means no probe.
     :returns: what the batch did.
     :rtype: BatchReport
     :raises BatchFailed: if the circuit opened, or every attempted row failed.
@@ -511,11 +567,21 @@ def process_batch(  # noqa: PLR0913
                 len(done),
                 len(failed),
             )
+        request_rejections = _request_rejections(breaker, failures, succeeded)
+        if request_rejections and probe is not None:
+            # On a worker when the rows ran on workers, since the caller's thread
+            # may have an event loop running that run_coroutine refuses.
+            run_probe = partial(call, probe)
+            request_rejections = _unproven_rejections(
+                request_rejections,
+                run_probe if pool is None else pool.submit(run_probe).result,
+                log,
+            )
     report = BatchReport(
         succeeded=succeeded,
         failures=failures,
         circuit_opened_by=breaker.opened_by,
-        request_rejections=_request_rejections(breaker, failures, succeeded),
+        request_rejections=request_rejections,
     )
     if report.circuit_opened_by is not None or (failures and not succeeded):
         raise BatchFailed(report.describe(), report) from report.circuit_opened_by

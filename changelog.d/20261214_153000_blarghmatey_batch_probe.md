@@ -1,0 +1,3 @@
+### Added
+
+- `process_batch` takes an optional `probe`, a row shaped like the real ones that the request is known to be accepted for. When the batch's row rejections (400, 413 or 422) read as rejections of the request, it calls the probe once after the last chunk, on a worker when the rows ran on workers. If that succeeds, the rejections from the model that answered it (the result's `model`, as on `LLMResult` and `EmbedResult`) leave `BatchReport.request_rejections`, so a run whose only row is rejected for its input can record it as a row failure instead of retrying it every run. A fallback's answer does not clear the primary's rejections, and a result with no `model` or a probe that raises an `LLMError` clears none. (#142)
