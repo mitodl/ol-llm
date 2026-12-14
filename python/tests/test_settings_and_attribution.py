@@ -1,5 +1,6 @@
 import json
 import re
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from ol_llm.attribution import (
@@ -16,6 +17,9 @@ from ol_llm.settings import (
     configure,
     get_settings,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 TUTOR = UseCase(
     app="learn-ai", name="tutor", profile="request", model="openai:gpt-4o-mini"
@@ -198,14 +202,19 @@ def test_anonymous_id_keyring_is_read_from_the_environment() -> None:
     assert "platform-key" not in repr(settings.anonymous_id_keyring)
 
 
-@pytest.mark.parametrize("keyring", [None, ""])
-def test_anonymous_user_id_needs_a_keyring(keyring: str | None) -> None:
-    environ = {"OL_LLM_ENVIRONMENT": "ci"}
-    if keyring is not None:
-        environ["OL_LLM_ANONYMOUS_ID_KEYRING"] = keyring
+def test_anonymous_user_id_needs_a_keyring() -> None:
+    settings = Settings.from_env({"OL_LLM_ENVIRONMENT": "ci"})
 
     with pytest.raises(ValueError, match="OL_LLM_ANONYMOUS_ID_KEYRING"):
-        anonymous_user_id("session", settings=Settings.from_env(environ))
+        anonymous_user_id("session", settings=settings)
+
+
+def test_settings_from_env_refuse_an_empty_keyring() -> None:
+    # Set but empty is a broken template or sops entry, not "unconfigured".
+    with pytest.raises(ValueError, match="not valid JSON"):
+        Settings.from_env(
+            {"OL_LLM_ENVIRONMENT": "ci", "OL_LLM_ANONYMOUS_ID_KEYRING": ""}
+        )
 
 
 @pytest.mark.parametrize(
@@ -237,6 +246,29 @@ def test_a_malformed_keyring_error_does_not_show_the_keys() -> None:
     # The decode error keeps the text in .doc; tracebacks drop it with the context.
     assert "secret-key" not in str(caught.value)
     assert caught.value.__suppress_context__
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"current": "secret-key", "keys": {"secret-key": "1"}}',
+        '{"current": "secret-key", "keys": {"1": "k"}}',
+    ],
+)
+def test_a_keyring_error_does_not_show_a_misplaced_key(text: str) -> None:
+    with pytest.raises(ValueError, match="AnonymousIdKeyring") as caught:
+        AnonymousIdKeyring.from_json(text)
+
+    assert "secret-key" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    ("keys", "match"),
+    [({"1": 123}, r"versions \['1'\] are not"), (["1"], "must be a mapping, not list")],
+)
+def test_a_keyring_built_in_code_is_checked_too(keys: object, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        AnonymousIdKeyring(current="1", keys=cast("Mapping[str, str]", keys))
 
 
 def test_settings_from_env_refuse_a_malformed_keyring() -> None:

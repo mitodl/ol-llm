@@ -71,18 +71,34 @@ class AnonymousIdKeyring:
     keys: Mapping[str, str] = field(repr=False)
 
     def __post_init__(self) -> None:
-        """Refuse a keyring that cannot make or name an id, and copy ``keys``."""
-        if bad := sorted(v for v in self.keys if not _KEY_VERSION.fullmatch(v)):
+        """Refuse a keyring that cannot make or name an id, and copy ``keys``.
+
+        Errors quote only labels that are valid versions, so a key pasted into a
+        version or ``current`` by mistake doesn't reach the startup log.
+        """
+        if not isinstance(self.keys, Mapping):
+            msg = f"AnonymousIdKeyring.keys must be a mapping, not {_kind(self.keys)}"
+            raise ValueError(msg)  # noqa: TRY004 - config, as from_env raises
+        if not all(isinstance(v, str) and _KEY_VERSION.fullmatch(v) for v in self.keys):
             msg = (
-                f"AnonymousIdKeyring versions must be whole numbers from 1 to 999999 "
-                f"without leading zeros, e.g. '1'; got {bad}"
+                "AnonymousIdKeyring versions must be whole numbers from 1 to 999999 "
+                "without leading zeros, e.g. '1'"
             )
+            raise ValueError(msg)
+        if bad := sorted(v for v, key in self.keys.items() if not isinstance(key, str)):
+            msg = f"AnonymousIdKeyring keys must be strings; versions {bad} are not"
             raise ValueError(msg)
         if empty := sorted(v for v, key in self.keys.items() if not key):
             msg = f"AnonymousIdKeyring keys must not be empty; versions {empty} are"
             raise ValueError(msg)
         if self.current not in self.keys:
-            msg = f"AnonymousIdKeyring.current {self.current!r} names no key"
+            named = (
+                f" {self.current!r}"
+                if isinstance(self.current, str)
+                and _KEY_VERSION.fullmatch(self.current)
+                else ""
+            )
+            msg = f"AnonymousIdKeyring.current{named} names no key"
             raise ValueError(msg)
         # A copy, so the caller's mapping can't change after it was checked.
         object.__setattr__(self, "keys", MappingProxyType(dict(self.keys)))
@@ -120,12 +136,6 @@ class AnonymousIdKeyring:
                 f"{_kind(keys)}"
             )
             raise ValueError(msg)  # noqa: TRY004 - config, as from_env raises
-        if bad := sorted(v for v, key in keys.items() if not isinstance(key, str)):
-            msg = (
-                f'The anonymous id keyring\'s "keys" must all be strings; versions '
-                f"{bad} are not (quote them)"
-            )
-            raise ValueError(msg)
         return cls(current=current, keys=keys)
 
 
@@ -218,7 +228,8 @@ class Settings:
         :returns: the settings.
         :rtype: Settings
         :raises ValueError: if ``OL_LLM_ENVIRONMENT`` is unset, a route has a base
-            URL without a key or the reverse, or the keyring is invalid.
+            URL without a key or the reverse, or the keyring is set but invalid
+            (an empty value included).
         """
         env = os.environ if environ is None else environ
         if not (environment := env.get(f"{_ENV_PREFIX}_ENVIRONMENT")):
@@ -244,6 +255,7 @@ class Settings:
             anonymous_id_keyring=(
                 AnonymousIdKeyring.from_json(keyring)
                 if (keyring := env.get(f"{_ENV_PREFIX}_ANONYMOUS_ID_KEYRING"))
+                is not None
                 else None
             ),
         )
