@@ -6,13 +6,20 @@ PydanticAI on its spans. Tags carry only the low-cardinality fields; identifiers
 in metadata and never in tags or metric labels.
 """
 
+import hashlib
+import hmac
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
 from ol_llm.policy import CallPolicy, UseCase
+from ol_llm.settings import Settings, get_settings
 
 DegradedReason = Literal["fallback_model", "embedded_prompt", "partial_output"]
+
+ANONYMOUS_USER_ID_PREFIX = "anon-"
+"""Starts every anonymous ``user_id``. No colon, so an app can put the id in a
+Channels group name."""
 
 USE_CASE_HEADER = "X-OL-LLM-Use-Case"
 """Sent on every gateway request so the gateway can label its token metrics."""
@@ -25,7 +32,7 @@ class Attribution:
     """The per-call attribution fields.
 
     :param user_id: a pseudonymous, stable user id: the platform's global user id
-        for a signed-in user, or ``anon-`` plus a keyed hash of the session for an
+        for a signed-in user, or ``anonymous_user_id`` of the session for an
         anonymous one. Never an email, username, or raw session key.
     :param thread_id: the conversation, for chat.
     :param run_id: the batch run, e.g. a Dagster run id or Celery task id.
@@ -37,6 +44,36 @@ class Attribution:
 
 
 NO_ATTRIBUTION = Attribution()
+
+
+def anonymous_user_id(
+    session_identifier: str, *, settings: Settings | None = None
+) -> str:
+    """Return the ``user_id`` for an anonymous user.
+
+    ``anon-`` followed by the hex HMAC-SHA256 of the session identifier under the
+    platform-wide key, so the same identifier gives the same id in every app and the
+    identifier (often the session cookie's value) can't be recovered from the id.
+    Two apps' ids for one visitor match only when both hash an identifier they
+    share; each app's own session key does not.
+
+    :param session_identifier: what identifies the anonymous user to the app, e.g.
+        the Django session key.
+    :param settings: the settings whose key to use; the configured ones when
+        omitted.
+    :returns: the pseudonymous id.
+    :rtype: str
+    :raises ValueError: if the settings have no ``anonymous_id_key``
+        (``OL_LLM_ANONYMOUS_ID_KEY``).
+    """
+    key = (settings or get_settings()).anonymous_id_key
+    if not key:
+        msg = "OL_LLM_ANONYMOUS_ID_KEY must be set to derive an anonymous user id"
+        raise ValueError(msg)
+    digest = hmac.new(
+        key.encode(), session_identifier.encode(), hashlib.sha256
+    ).hexdigest()
+    return f"{ANONYMOUS_USER_ID_PREFIX}{digest}"
 
 
 @dataclass(frozen=True, kw_only=True)

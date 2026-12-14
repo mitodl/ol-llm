@@ -25,6 +25,7 @@ from ol_llm.attribution import (
     Attribution,
     DegradedReason,
     TraceFields,
+    anonymous_user_id,
     degraded_metadata,
     trace_fields,
 )
@@ -181,6 +182,7 @@ __all__ = [
     "TracingConfig",
     "UseCase",
     "agent_over",
+    "anonymous_user_id",
     "build_agent",
     "build_model",
     "celery_rate_limit",
