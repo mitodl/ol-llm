@@ -21,9 +21,11 @@ on any other System One server. TypeSafe's key is ``TYPESAFE_API_KEY``.
 import inspect
 import json
 import os
+import re
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 
 from ol_llm.loops import register_at_fork
 
@@ -58,8 +60,10 @@ class AnonymousIdKeyring:
     says which key made it.
 
     :param current: the version new ids are made under.
-    :param keys: version to key. A version is a decimal number, e.g. ``"1"``.
-    :raises ValueError: if ``current`` names no key, a version is not a decimal
+    :param keys: version to key. A version is a whole number from 1 to 999999
+        written without leading zeros, e.g. ``"1"``, so every id stays short enough
+        for a Channels group name.
+    :raises ValueError: if ``current`` names no key, a version is not such a
         number, or a key is empty.
     """
 
@@ -67,39 +71,70 @@ class AnonymousIdKeyring:
     keys: Mapping[str, str] = field(repr=False)
 
     def __post_init__(self) -> None:
-        """Refuse a keyring that cannot make or name an id."""
-        if not all(version.isdecimal() and version.isascii() for version in self.keys):
-            msg = "AnonymousIdKeyring versions must be decimal numbers, e.g. '1'"
+        """Refuse a keyring that cannot make or name an id, and copy ``keys``."""
+        if bad := sorted(v for v in self.keys if not _KEY_VERSION.fullmatch(v)):
+            msg = (
+                f"AnonymousIdKeyring versions must be whole numbers from 1 to 999999 "
+                f"without leading zeros, e.g. '1'; got {bad}"
+            )
             raise ValueError(msg)
-        if not all(self.keys.values()):
-            msg = "AnonymousIdKeyring keys must not be empty"
+        if empty := sorted(v for v, key in self.keys.items() if not key):
+            msg = f"AnonymousIdKeyring keys must not be empty; versions {empty} are"
             raise ValueError(msg)
         if self.current not in self.keys:
             msg = f"AnonymousIdKeyring.current {self.current!r} names no key"
             raise ValueError(msg)
+        # A copy, so the caller's mapping can't change after it was checked.
+        object.__setattr__(self, "keys", MappingProxyType(dict(self.keys)))
 
     @classmethod
     def from_json(cls, text: str) -> "AnonymousIdKeyring":
         """Read a keyring from ``{"current": "1", "keys": {"1": "..."}}``.
+
+        Errors name the field and the type that arrived, never a key, so a sops
+        entry with an unquoted number (``current: 1``) is easy to find.
 
         :param text: the JSON object, e.g. ``OL_LLM_ANONYMOUS_ID_KEYRING``.
         :returns: the keyring.
         :rtype: AnonymousIdKeyring
         :raises ValueError: if it is not that shape, or the keyring is invalid.
         """
-        data = json.loads(text)
-        if (
-            not isinstance(data, dict)
-            or not isinstance(data.get("current"), str)
-            or not isinstance(keys := data.get("keys"), dict)
-            or not all(isinstance(key, str) for key in keys.values())
-        ):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as error:
+            msg = f"The anonymous id keyring is not valid JSON ({error.msg})"
+            raise ValueError(msg) from None
+        if not isinstance(data, dict):
+            msg = f"The anonymous id keyring must be a JSON object, not {_kind(data)}"
+            raise ValueError(msg)  # noqa: TRY004 - config, as from_env raises
+        current, keys = data.get("current"), data.get("keys")
+        if not isinstance(current, str):
             msg = (
-                "An anonymous id keyring must be a JSON object with a string "
-                '"current" and a "keys" object of strings'
+                f'The anonymous id keyring\'s "current" must be a string, not '
+                f'{_kind(current)}; quote it, e.g. "1"'
+            )
+            raise ValueError(msg)  # noqa: TRY004 - config, as from_env raises
+        if not isinstance(keys, dict):
+            msg = (
+                f'The anonymous id keyring\'s "keys" must be an object, not '
+                f"{_kind(keys)}"
+            )
+            raise ValueError(msg)  # noqa: TRY004 - config, as from_env raises
+        if bad := sorted(v for v, key in keys.items() if not isinstance(key, str)):
+            msg = (
+                f'The anonymous id keyring\'s "keys" must all be strings; versions '
+                f"{bad} are not (quote them)"
             )
             raise ValueError(msg)
-        return cls(current=data["current"], keys=keys)
+        return cls(current=current, keys=keys)
+
+
+_KEY_VERSION = re.compile(r"[1-9][0-9]{0,5}")
+
+
+def _kind(value: object) -> str:
+    """Name a JSON value's type without showing the value."""
+    return "null" if value is None else type(value).__name__
 
 
 @dataclass(frozen=True, kw_only=True)

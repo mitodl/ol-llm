@@ -1,4 +1,5 @@
 import json
+import re
 
 import pytest
 from ol_llm.attribution import (
@@ -210,15 +211,58 @@ def test_anonymous_user_id_needs_a_keyring(keyring: str | None) -> None:
 @pytest.mark.parametrize(
     ("text", "match"),
     [
-        ("not json", "Expecting value"),
-        ('["1"]', "JSON object"),
-        ('{"current": 1, "keys": {"1": "k"}}', "JSON object"),
-        ('{"current": "1", "keys": {"1": 2}}', "JSON object"),
+        ("not json", "not valid JSON"),
+        ('["1"]', "must be a JSON object, not list"),
+        ('{"current": 1, "keys": {"1": "k"}}', '"current" must be a string, not int'),
+        ('{"keys": {"1": "k"}}', '"current" must be a string, not null'),
+        ('{"current": "1", "keys": null}', '"keys" must be an object, not null'),
+        ('{"current": "1", "keys": {"1": 123456}}', r"versions \['1'\] are not"),
         ('{"current": "2", "keys": {"1": "k"}}', "names no key"),
-        ('{"current": "a", "keys": {"a": "k"}}', "decimal numbers"),
+        ('{"current": "a", "keys": {"a": "k"}}', "whole numbers"),
+        ('{"current": "01", "keys": {"01": "k"}}', "whole numbers"),
+        ('{"current": "1234567", "keys": {"1234567": "k"}}', "whole numbers"),
+        ('{"current": "\u0663", "keys": {"\u0663": "k"}}', "whole numbers"),
         ('{"current": "1", "keys": {"1": ""}}', "must not be empty"),
     ],
 )
 def test_a_malformed_keyring_is_refused(text: str, match: str) -> None:
     with pytest.raises(ValueError, match=match):
         AnonymousIdKeyring.from_json(text)
+
+
+def test_a_malformed_keyring_error_does_not_show_the_keys() -> None:
+    with pytest.raises(ValueError, match="not valid JSON") as caught:
+        AnonymousIdKeyring.from_json('{"current": 1, "keys": {"1": "secret-key"}')
+
+    # The decode error keeps the text in .doc; tracebacks drop it with the context.
+    assert "secret-key" not in str(caught.value)
+    assert caught.value.__suppress_context__
+
+
+def test_settings_from_env_refuse_a_malformed_keyring() -> None:
+    with pytest.raises(ValueError, match='"current" must be a string'):
+        Settings.from_env(
+            {
+                "OL_LLM_ENVIRONMENT": "qa",
+                "OL_LLM_ANONYMOUS_ID_KEYRING": '{"current": 1, "keys": {"1": "k"}}',
+            }
+        )
+
+
+def test_the_keyring_keeps_its_own_copy_of_the_keys() -> None:
+    keys = {"1": "key"}
+    keyring = AnonymousIdKeyring(current="1", keys=keys)
+
+    keys["1"] = "changed"
+
+    assert keyring.keys["1"] == "key"
+
+
+def test_an_anonymous_user_id_fits_a_channels_group_name() -> None:
+    keyring = AnonymousIdKeyring(current="999999", keys={"999999": "key"})
+    settings = Settings(environment="ci", anonymous_id_keyring=keyring)
+
+    user_id = anonymous_user_id("session", settings=settings)
+
+    assert re.fullmatch(r"[A-Za-z0-9_.-]+", user_id)
+    assert len(user_id) < 100

@@ -41,19 +41,26 @@ ol-infrastructure delivers it as `OL_LLM_ANONYMOUS_ID_KEYRING` (learn-ai first).
 ### Rotating the key
 
 New ids are hashed under `current`, and each names its version, so a rotation does not need
-every app to switch at once:
+every app to switch at once. Versions are whole numbers from 1 to 999999, and in the sops file
+both `current` and each key are quoted strings (`current: "2"`): an unquoted number fails every
+app at startup.
 
-1. Add the new key under the next version, leaving `current` alone. Nothing changes yet.
+1. Add the new key under the next version, leaving `current` alone. Ids don't change, though an
+   app whose secret sync restarts its pods on a change (learn-ai's does) restarts.
 2. Once every app has the new keyring, move `current` to the new version. Each app picks it up
-   on its next refresh of the secret (about an hour for a Vault static secret).
+   on its next refresh and restart (up to about an hour for a Vault static secret), so apps
+   switch at different times within that hour.
+3. Once nothing passes the old version any more, remove its key. `anonymous_user_id` then
+   raises `ValueError` for that version, and removing the key `current` still names fails every
+   app at startup.
 
 Every anonymous visitor's id changes at step 2, wherever the id goes (Opik, PostHog, the LLM
 proxy). An app that wants a visitor's history to join across the switch can also record the
-id under the old version, `anonymous_user_id(identifier, version="1")`, until the old key is
-removed. While apps pick up step 2, two apps can mint ids under different versions for the
-same identifier; the version in the id shows which. HMAC is one way, so a leaked key lets its
-holder compute the id for a session identifier they already have, not recover one from an id.
-Rotate after a leak, not on a schedule.
+id under the old version, `anonymous_user_id(identifier, version="1")`, until step 3. While
+apps pick up step 2, two apps can mint ids under different versions for the same identifier;
+the version in the id shows which. HMAC is one way, so a leaked key lets its holder compute the
+id for a session identifier they already have, not recover one from an id. Rotate after a leak,
+not on a schedule, and finish with step 3.
 
 The shared key lets the same identifier hash to the same id in every app. It is not enough for
 anonymous activity to join across apps: each app hashes its own session key, and two apps'
