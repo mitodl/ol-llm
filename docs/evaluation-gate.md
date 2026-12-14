@@ -122,8 +122,8 @@ call's output. Set it for a Bedrock judge: without it the request asks for the m
 output, and Bedrock reserves that against the account's tokens-per-minute quota at the start of
 each call, so the experiment throttles early. A Claude judge's thinking tokens count toward the
 cap, so leave room for them. The metrics are ol-llm's (`ol_llm.evaluation.Metric`):
-`ValidatorMetric`, the judge metrics `hallucination`, `answer_relevance`, `context_precision` and
-`context_recall`, or a `Metric` subclass of the app's own. A suite imports no Opik.
+`ValidatorMetric`, the judge metrics `hallucination`, `answer_relevance`, `context_precision`,
+`context_recall` and `geval`, or a `Metric` subclass of the app's own. A suite imports no Opik.
 
 The gate runs on the experiment backend `OL_LLM_EXPERIMENT_BACKEND` names, Opik by default
 (see `ol_llm.experiments`); the declaration and the suite do not change with it.

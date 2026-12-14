@@ -14,7 +14,8 @@ on the experiment backend ``ol_llm.experiments`` configures (Opik by default):
 - Metrics are ol-llm's (``Metric``, scoring an item to a ``Score``).
   ``ValidatorMetric`` turns a deterministic check (an SRT structure check, a
   placeholder check) into one. ``hallucination``, ``answer_relevance``,
-  ``context_precision`` and ``context_recall`` are LLM-judge metrics on
+  ``context_precision``, ``context_recall`` and ``geval`` (Opik's GEval on
+  criteria and evaluation steps the caller writes) are LLM-judge metrics on
   ``judge_model``, which calls through this library, so the judge is
   catalog-checked, routed, retried, and traced like any other call, under the
   ``eval-judge`` use case.
@@ -64,6 +65,7 @@ from ol_llm.experiments import (
     context_precision,
     context_recall,
     experiment_backend,
+    geval,
     hallucination,
 )
 from ol_llm.judge import JUDGE_USE_CASE, JudgeModel, judge_model
@@ -101,6 +103,7 @@ __all__ = [
     "context_precision",
     "context_recall",
     "evaluate",
+    "geval",
     "hallucination",
     "judge_model",
     "judge_pairwise",
