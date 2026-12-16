@@ -59,7 +59,13 @@ from ol_llm.models import (
     usage_limits,
 )
 from ol_llm.policy import UseCase
-from ol_llm.traces import Prompts, TracedCall, managed_prompts, mark_degraded
+from ol_llm.traces import (
+    Prompts,
+    TracedCall,
+    managed_prompts,
+    mark_degraded,
+    prompt_degraded_reasons,
+)
 from ol_llm.tracing import enabled
 
 OutputT = TypeVar("OutputT")
@@ -141,8 +147,7 @@ class _Run(TracedCall, Generic[OutputT]):
         reasons: list[DegradedReason] = []
         if model != self.use_case.model:
             reasons.append("fallback_model")
-        for prompt in self.prompts:
-            reasons.extend(prompt.degraded_reasons)
+        reasons.extend(prompt_degraded_reasons(self.prompts))
         output = result.output
         if self.postprocess is not None:
             processed = self.postprocess(output)

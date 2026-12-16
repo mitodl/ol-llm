@@ -262,9 +262,11 @@ item 7 allows one only if its trace carries `prompt_override=true` and the name 
 replaced, and if overridden traces are kept out of datasets and online scoring. The call site
 passes the prompt the override replaced as `prompt=prompt.with_override()` to `run`,
 `complete`, `run_stream`, or `traced_chat`. Its trace gets `prompt_override: true` in the
-metadata and the tag `prompt_override:true`, with `prompt_name` and `prompt_version` naming the
-replaced version, and is not linked to that version, so it is not among the version's traces.
-Online scoring rules and dataset queries filter out the `prompt_override:true` tag.
+metadata and the tag `prompt_override:true`, with `prompt_override_name` and
+`prompt_override_version` naming the replaced version. The call does not link that version to
+the trace, but a `get_prompt` inside the same trace already has, so the tag, not the link, is
+what keeps an overridden trace out: online scoring rules and dataset queries filter out
+`prompt_override:true`.
 
 Inside Opik's local runner, an active prompt mask makes a fetch return the masked version instead
 of the label's. Masks live only in that runner's context, never in a deployed process.

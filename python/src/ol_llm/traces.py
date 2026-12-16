@@ -79,6 +79,27 @@ def managed_prompts(prompt: Prompts) -> tuple[ManagedPrompt[Any], ...]:
     return prompts
 
 
+def prompt_degraded_reasons(
+    prompts: Sequence[ManagedPrompt[Any]],
+) -> tuple[DegradedReason, ...]:
+    """Return why the prompts a call sent degrade its result.
+
+    A prompt an override replaced was not sent, so its reasons (an embedded default,
+    say) do not apply.
+
+    :param prompts: the call's managed prompts.
+    :rtype: tuple[DegradedReason, ...]
+    """
+    return tuple(
+        dict.fromkeys(
+            reason
+            for prompt in prompts
+            if not prompt.overridden
+            for reason in prompt.degraded_reasons
+        )
+    )
+
+
 def mark_degraded(reasons: Sequence[DegradedReason]) -> None:
     """Mark the current call's result degraded, on its span and for destinations.
 

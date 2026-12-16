@@ -118,10 +118,11 @@ class ManagedPrompt(Generic[TemplateT]):
 
         Pass it as ``prompt=`` when the call sends other text in its place, e.g. a
         staff-only instructions field. The call's trace then carries
-        ``prompt_override=true`` in its metadata and the tag ``prompt_override:true``,
-        with this prompt's name and version as the ones replaced, and is not linked
-        to the version in the registry, so the version's traces, and the datasets
-        and scoring rules built on them, leave it out (lifecycle spec §3 item 7).
+        ``prompt_override=true`` in its metadata and the tag ``prompt_override:true``
+        for scoring rules and datasets to leave out, with this prompt's name and
+        version as ``prompt_override_name`` and ``prompt_override_version``
+        (lifecycle spec §3 item 7). The call does not link the version to the trace;
+        ``get_prompt`` already has if it fetched this prompt inside the same trace.
 
         :returns: a copy marked ``overridden``.
         :rtype: ManagedPrompt

@@ -266,9 +266,12 @@ that is not built on PydanticAI gets the link by calling `get_prompt` inside its
 A call that sends other text in place of a managed prompt, e.g. a staff-only instructions field,
 passes the prompt it replaced as `prompt=prompt.with_override()`, first when there are several.
 The trace then carries `prompt_override: true` in its metadata and the tag
-`prompt_override:true`, keeps `prompt_name` and `prompt_version` naming the replaced version,
-and is not linked to that version, so the version's traces in Opik leave it out. Online scoring
-rules and dataset queries exclude the tag (lifecycle spec §3 item 7).
+`prompt_override:true`, and names the replaced version as `prompt_override_name` and
+`prompt_override_version` (`prompt_name` and `prompt_version` name it too, until a later call
+in the same trace names its own). The call does not link that version to the trace, so a
+prompt fetched before the trace opens stays off the version's traces in Opik; `get_prompt`
+inside the trace has already linked it. Online scoring rules and dataset queries exclude the
+tag (lifecycle spec §3 item 7).
 
 `ChatTemplate(messages=[...])` declares a chat prompt; text or chat is fixed per prompt name.
 Templates are mustache (`{{key}}`, every placeholder must be given) unless declared

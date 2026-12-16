@@ -133,7 +133,9 @@ def trace_fields(  # noqa: PLR0913
     :param prompt_name: the managed prompt the run uses, if any.
     :param prompt_version: that prompt's version, when known.
     :param prompt_override: whether a per-request override replaced that prompt's
-        text; marks the trace with ``prompt_override`` metadata and tag.
+        text; marks the trace with ``prompt_override`` metadata and tag, and names
+        the replaced prompt as ``prompt_override_name`` and
+        ``prompt_override_version``.
     :returns: the fields to open the root trace with.
     :rtype: TraceFields
     """
@@ -154,7 +156,14 @@ def trace_fields(  # noqa: PLR0913
     if prompt_version is not None:
         metadata["prompt_version"] = prompt_version
     if prompt_override:
+        # Under their own keys too: a later call in a caller's trace replaces
+        # prompt_name and prompt_version there, and these must still name what
+        # the override replaced.
         metadata["prompt_override"] = True
+        if prompt_name is not None:
+            metadata["prompt_override_name"] = prompt_name
+        if prompt_version is not None:
+            metadata["prompt_override_version"] = prompt_version
     return TraceFields(
         project_name=use_case.app,
         environment=environment,

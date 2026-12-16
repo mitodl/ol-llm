@@ -51,7 +51,14 @@ from ol_llm.catalog import check_chat_model
 from ol_llm.policy import CallPolicy, UseCase, resolve_policy
 from ol_llm.retries import RetryBudget, classify_http_failure
 from ol_llm.trace_destinations import TraceRef
-from ol_llm.traces import Prompts, TracedCall, TraceOutput, managed_prompts
+from ol_llm.traces import (
+    Prompts,
+    TracedCall,
+    TraceOutput,
+    managed_prompts,
+    mark_degraded,
+    prompt_degraded_reasons,
+)
 from ol_llm.tracing import current_call, destinations, enabled, named_destinations
 
 # Patched in tests so retries do not wait.
@@ -419,9 +426,10 @@ def traced_chat(  # noqa: PLR0913
     :param graph: the LangGraph graph, from ``get_graph(xray=True)``, for a
         destination that shows it (Opik's agent graph view).
     :param prompt: the managed prompt the graph's instructions came from, or every
-        prompt the turn used, as for ``run``: each version is linked to the trace
-        and the first is named in its metadata. One the turn replaced with other
-        text goes first, marked with ``ManagedPrompt.with_override``.
+        prompt the turn used, as for ``run``: each version is linked to the trace,
+        the first is named in its metadata, and an embedded default marks the trace
+        ``embedded_prompt``. One the turn replaced with other text goes first,
+        marked with ``ManagedPrompt.with_override``.
     :returns: the trace, whose callbacks record the runs.
     :rtype: Generator[ChatTrace]
     :raises ValueError: if the catalog check rejects the use case, or a prompt
@@ -444,6 +452,7 @@ def traced_chat(  # noqa: PLR0913
         if (entered := current_call()) is None:
             yield ChatTrace(callbacks=(), output=output)
             return
+        mark_degraded(prompt_degraded_reasons(prompts))
         with ExitStack() as stack:
             callbacks = [
                 callback

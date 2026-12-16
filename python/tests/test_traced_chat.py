@@ -1071,3 +1071,19 @@ def test_an_overridden_prompt_marks_the_chat_and_is_not_linked(
     assert trace.metadata["prompt_version"] == "v1"
     assert "opik_prompts" not in trace.metadata
     assert "prompt_override:true" in (trace.tags or [])
+
+
+def test_an_embedded_default_marks_the_chat_degraded() -> None:
+    prompt = ManagedPrompt(
+        name="tutor",
+        template=TextTemplate(template="Tutor the learner.", version="v2"),
+        source="embedded",
+        degraded_reasons=("embedded_prompt",),
+    )
+
+    with opik.record_traces_locally() as storage:
+        chat(prompt=prompt)
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["degraded_reason"] == "embedded_prompt"
