@@ -271,7 +271,9 @@ The trace then carries `prompt_override: true` in its metadata and the tag
 in the same trace names its own). The call does not link that version to the trace, so a
 prompt fetched before the trace opens stays off the version's traces in Opik; `get_prompt`
 inside the trace has already linked it. Online scoring rules and dataset queries exclude the
-tag (lifecycle spec §3 item 7).
+tag (lifecycle spec §3 item 7). A call continuing a trace from another process (Opik's
+distributed headers) has no trace here to mark, so the marker and tag land on its span only and
+the upstream trace stays eligible; make the override in the process that opens the trace.
 
 `ChatTemplate(messages=[...])` declares a chat prompt; text or chat is fixed per prompt name.
 Templates are mustache (`{{key}}`, every placeholder must be given) unless declared

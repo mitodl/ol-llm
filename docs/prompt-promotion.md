@@ -266,7 +266,9 @@ metadata and the tag `prompt_override:true`, with `prompt_override_name` and
 `prompt_override_version` naming the replaced version. The call does not link that version to
 the trace, but a `get_prompt` inside the same trace already has, so the tag, not the link, is
 what keeps an overridden trace out: online scoring rules and dataset queries filter out
-`prompt_override:true`.
+`prompt_override:true`. Under Opik distributed headers, where the trace belongs to another
+process, only the call's span is marked and the upstream trace is not, so an override belongs
+in the process that opens the trace.
 
 Inside Opik's local runner, an active prompt mask makes a fetch return the masked version instead
 of the label's. Masks live only in that runner's context, never in a deployed process.
