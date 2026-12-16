@@ -1008,6 +1008,31 @@ def test_a_later_nested_run_keeps_the_replaced_prompt_named(
     assert trace.metadata["prompt_name"] == "title"
 
 
+def test_a_later_unversioned_override_does_not_keep_the_earlier_version(
+    prompt_library: PromptLibrary,
+) -> None:
+    summary = _registry_summary(prompt_library)
+    title = ManagedPrompt(
+        name="title",
+        template=TextTemplate(template="Title it."),
+        source="embedded",
+    )
+    agent = agent_for(SUMMARY, replying("ok"))
+
+    @opik.track(project_name="mit-learn")
+    def handler() -> None:
+        run_sync(agent, "hi", prompt=summary.with_override())
+        run_sync(agent, "hi", prompt=title.with_override())
+
+    with opik.record_traces_locally() as storage:
+        handler()
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override_name"] == "title"
+    assert trace.metadata["prompt_override_version"] == "unknown"
+
+
 @pytest.mark.parametrize("entry", ["complete", "stream"])
 def test_every_entry_point_marks_an_override(
     prompt_library: PromptLibrary, entry: str

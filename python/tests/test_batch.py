@@ -162,6 +162,26 @@ def test_provenance_keeps_the_prompt_degraded_reason() -> None:
     assert keys.provenance("hello", result).degraded_reasons == ("embedded_prompt",)
 
 
+def test_provenance_leaves_out_an_overridden_prompt_s_reason() -> None:
+    """The embedded text was not sent, so it does not mark the row."""
+    embedded = ManagedPrompt(
+        name="feedback-summary",
+        template=TEMPLATE,
+        source="embedded",
+        degraded_reasons=("embedded_prompt",),
+    )
+    keys = BatchKeys(model=PRIMARY, prompt=embedded.with_override())
+
+    def reply(_messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[TextPart("summary")])
+
+    with override_models(FunctionModel(reply)):
+        agent = build_agent(SUMMARY)
+    result = run_sync(agent, "hello")
+
+    assert keys.provenance("hello", result).degraded_reasons == ()
+
+
 def test_provenance_names_the_model_that_answered(
     prompt_library: PromptLibrary,
 ) -> None:

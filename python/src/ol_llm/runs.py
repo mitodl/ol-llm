@@ -314,6 +314,7 @@ async def run(  # noqa: PLR0913
     :raises LLMError: on a model failure, invalid output, a content filter, or an
         exceeded usage limit.
     :raises TypeError: if the agent's model did not come from ``build_model``.
+    :raises ValueError: if a prompt other than the first is marked overridden.
     """
     state = _start(agent, attribution, postprocess, prompt)
     results: list[LLMResult[OutputT]] = []
@@ -397,6 +398,7 @@ async def run_stream(  # noqa: PLR0913
     :raises LLMError: on a model failure, invalid output, a content filter, or an
         exceeded usage limit.
     :raises TypeError: if the agent's model did not come from ``build_model``.
+    :raises ValueError: if a prompt other than the first is marked overridden.
     """
     state = _start(agent, attribution, postprocess, prompt)
     with (
@@ -517,8 +519,8 @@ async def complete(  # noqa: PLR0913
     :raises LLMError: on a model failure, invalid output, a content filter, or an
         exceeded usage limit.
     :raises ValueError: if ``NativeOutput`` is asked of a model that lacks it,
-        ``model_settings`` sets what the library owns, or ``build_model`` rejects
-        the use case.
+        ``model_settings`` sets what the library owns, ``build_model`` rejects
+        the use case, or a prompt other than the first is marked overridden.
     """
     agent, user_prompt, history = _completion(
         use_case,

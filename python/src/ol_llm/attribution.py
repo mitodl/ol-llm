@@ -26,6 +26,9 @@ USE_CASE_HEADER = "X-OL-LLM-Use-Case"
 
 MetadataValue = str | int | float | bool
 
+UNKNOWN_PROMPT_FIELD = "unknown"
+"""The override keys' value for a replaced prompt with no name or version."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class Attribution:
@@ -159,11 +162,11 @@ def trace_fields(  # noqa: PLR0913
         # Under their own keys too: a later call in a caller's trace replaces
         # prompt_name and prompt_version there, and these must still name what
         # the override replaced.
+        # Both are always written, so neither keeps a value from an earlier
+        # override in the same trace.
         metadata["prompt_override"] = True
-        if prompt_name is not None:
-            metadata["prompt_override_name"] = prompt_name
-        if prompt_version is not None:
-            metadata["prompt_override_version"] = prompt_version
+        metadata["prompt_override_name"] = prompt_name or UNKNOWN_PROMPT_FIELD
+        metadata["prompt_override_version"] = prompt_version or UNKNOWN_PROMPT_FIELD
     return TraceFields(
         project_name=use_case.app,
         environment=environment,
