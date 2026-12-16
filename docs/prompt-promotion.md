@@ -259,9 +259,12 @@ not an override, and does not change which version the prompt is.
 A per-request override that replaces the prompt text (learn-ai's staff-only `instructions` field,
 for example) is a debugging tool. It never creates a version or moves a label. Lifecycle spec §3
 item 7 allows one only if its trace carries `prompt_override=true` and the name and version it
-replaced, and if overridden traces are kept out of datasets and online scoring. ol-llm has no way
-yet for an app to add that to a run's trace (`Attribution` carries only `user_id`, `thread_id`,
-and `run_id`), so an app cannot meet the condition through ol-llm today.
+replaced, and if overridden traces are kept out of datasets and online scoring. The call site
+passes the prompt the override replaced as `prompt=prompt.with_override()` to `run`,
+`complete`, `run_stream`, or `traced_chat`. Its trace gets `prompt_override: true` in the
+metadata and the tag `prompt_override:true`, with `prompt_name` and `prompt_version` naming the
+replaced version, and is not linked to that version, so it is not among the version's traces.
+Online scoring rules and dataset queries filter out the `prompt_override:true` tag.
 
 Inside Opik's local runner, an active prompt mask makes a fetch return the masked version instead
 of the label's. Masks live only in that runner's context, never in a deployed process.

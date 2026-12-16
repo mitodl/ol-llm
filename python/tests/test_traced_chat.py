@@ -12,7 +12,7 @@ import ol_llm.trace_destinations.opik_destination as opik_destination_module
 import ol_llm.trace_destinations.opik_langchain as langchain_module
 import opik
 import pytest
-from conftest import fresh_checks, opik_context_is_empty
+from conftest import PromptLibrary, fresh_checks, opik_context_is_empty
 from langchain_core.callbacks import (
     AsyncCallbackManagerForLLMRun,
     CallbackManagerForLLMRun,
@@ -27,9 +27,12 @@ from langchain_core.retrievers import BaseRetriever
 from langchain_core.runnables import Runnable, RunnableConfig, RunnableLambda
 from ol_llm import (
     Attribution,
+    ManagedPrompt,
+    TextTemplate,
     TraceRef,
     UseCase,
     check_chat_model,
+    get_prompt,
     run_sync,
     traced_chat,
     tracing,
@@ -1021,3 +1024,50 @@ def test_feedback_records_nothing_with_opik_tracing_paused(
     with tracing_disabled():
         tracing.log_feedback(STORED, "user-rating", 1.0)
     assert sent_scores == []
+
+
+def _tutor_prompt(prompt_library: PromptLibrary) -> ManagedPrompt[TextTemplate]:
+    prompt_library.add(
+        "tutor",
+        "Tutor the learner.",
+        project_name="learn-ai",
+        environments=("production",),
+    )
+    return get_prompt(
+        "tutor",
+        app="learn-ai",
+        default=TextTemplate(template="Tutor the learner."),
+        environment="production",
+    )
+
+
+def test_a_managed_prompt_is_linked_to_the_chat(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _tutor_prompt(prompt_library)
+
+    with opik.record_traces_locally() as storage:
+        chat(prompt=prompt)
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_name"] == "tutor"
+    assert trace.metadata["prompt_version"] == "v1"
+    [linked] = trace.metadata["opik_prompts"]
+    assert linked["version"]["version_number"] == "v1"
+
+
+def test_an_overridden_prompt_marks_the_chat_and_is_not_linked(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _tutor_prompt(prompt_library)
+
+    with opik.record_traces_locally() as storage:
+        chat(prompt=prompt.with_override())
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override"] is True
+    assert trace.metadata["prompt_version"] == "v1"
+    assert "opik_prompts" not in trace.metadata
+    assert "prompt_override:true" in (trace.tags or [])

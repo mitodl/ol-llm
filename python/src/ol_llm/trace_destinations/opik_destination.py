@@ -480,7 +480,7 @@ class OpikDestination(TraceDestination):
                 tags=list(fields.tags),
                 metadata={
                     key: fields.metadata[key]
-                    for key in ("prompt_name", "prompt_version")
+                    for key in ("prompt_name", "prompt_version", "prompt_override")
                     if key in fields.metadata
                 },
                 thread_id=None if trace.thread_id else fields.thread_id,

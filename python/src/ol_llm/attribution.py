@@ -117,6 +117,7 @@ def trace_fields(  # noqa: PLR0913
     model_tags: Sequence[str] = (),
     prompt_name: str | None = None,
     prompt_version: str | None = None,
+    prompt_override: bool = False,
 ) -> TraceFields:
     """Build the root-trace fields for one run.
 
@@ -131,6 +132,8 @@ def trace_fields(  # noqa: PLR0913
         ``ol_llm.models.catalog_tags``.
     :param prompt_name: the managed prompt the run uses, if any.
     :param prompt_version: that prompt's version, when known.
+    :param prompt_override: whether a per-request override replaced that prompt's
+        text; marks the trace with ``prompt_override`` metadata and tag.
     :returns: the fields to open the root trace with.
     :rtype: TraceFields
     """
@@ -150,6 +153,8 @@ def trace_fields(  # noqa: PLR0913
         metadata["prompt_name"] = prompt_name
     if prompt_version is not None:
         metadata["prompt_version"] = prompt_version
+    if prompt_override:
+        metadata["prompt_override"] = True
     return TraceFields(
         project_name=use_case.app,
         environment=environment,
@@ -158,6 +163,7 @@ def trace_fields(  # noqa: PLR0913
             f"use_case:{use_case.name}",
             f"env:{environment}",
             *model_tags,
+            *(("prompt_override:true",) if prompt_override else ()),
         ),
         metadata=metadata,
         thread_id=attribution.thread_id,

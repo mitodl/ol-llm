@@ -908,6 +908,84 @@ def test_a_nested_run_names_its_prompt_on_the_callers_trace(
     assert trace.metadata["prompt_version"] == "v1"
 
 
+def _registry_summary(prompt_library: PromptLibrary) -> ManagedPrompt[TextTemplate]:
+    prompt_library.add("summary", "Summarize.", environments=("production",))
+    return get_prompt(
+        "summary",
+        app="mit-learn",
+        default=TextTemplate(template="Summarize."),
+        environment="production",
+    )
+
+
+def test_an_overridden_prompt_marks_the_trace_and_is_not_linked(
+    prompt_library: PromptLibrary,
+) -> None:
+    """Lifecycle spec §3 item 7: the trace says an override replaced the prompt,
+    names the version it replaced, and stays off that version's traces.
+    """
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"), instructions="Staff instructions.")
+
+    with opik.record_traces_locally() as storage:
+        result = run_sync(agent, "hi", prompt=prompt.with_override())
+        [trace] = storage.trace_trees
+
+    assert (result.prompt_name, result.prompt_version) == ("summary", "v1")
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override"] is True
+    assert trace.metadata["prompt_name"] == "summary"
+    assert trace.metadata["prompt_version"] == "v1"
+    assert "opik_prompts" not in trace.metadata
+    assert "prompt_override:true" in (trace.tags or [])
+
+
+def test_a_prompt_without_an_override_carries_no_override_marker(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"), instructions=prompt.format())
+
+    with opik.record_traces_locally() as storage:
+        run_sync(agent, "hi", prompt=prompt)
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert "prompt_override" not in trace.metadata
+    assert not any(tag.startswith("prompt_override") for tag in trace.tags or [])
+
+
+def test_a_nested_run_marks_the_callers_trace_overridden(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"), instructions="Staff instructions.")
+
+    @opik.track(project_name="mit-learn")
+    def handler() -> None:
+        run_sync(agent, "hi", prompt=prompt.with_override())
+
+    with opik.record_traces_locally() as storage:
+        handler()
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override"] is True
+    assert trace.metadata["prompt_version"] == "v1"
+    assert "opik_prompts" not in trace.metadata
+    assert "prompt_override:true" in (trace.tags or [])
+
+
+def test_an_overridden_prompt_after_the_first_is_refused(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"))
+
+    with pytest.raises(ValueError, match="override replaced first"):
+        run_sync(agent, "hi", prompt=[prompt, prompt.with_override()])
+
+
 @pytest.mark.parametrize("sync", [False, True])
 def test_every_prompt_is_linked_and_an_embedded_one_marks_the_run(
     prompt_library: PromptLibrary,

@@ -59,15 +59,11 @@ from ol_llm.models import (
     usage_limits,
 )
 from ol_llm.policy import UseCase
-from ol_llm.prompts import ManagedPrompt
-from ol_llm.traces import TracedCall, mark_degraded
+from ol_llm.traces import Prompts, TracedCall, managed_prompts, mark_degraded
 from ol_llm.tracing import enabled
 
 OutputT = TypeVar("OutputT")
 DepsT = TypeVar("DepsT")
-
-Prompts = ManagedPrompt[Any] | Sequence[ManagedPrompt[Any]] | None
-"""The managed prompt a run used, or several; the first names the run."""
 
 
 def _root_input(user_prompt: str | None) -> None:
@@ -263,13 +259,7 @@ def _start(
         msg = f"{agent!r} has no model from ol_llm.build_model"
         raise TypeError(msg)
     use_case = call_site(agent.model)
-    prompts = (
-        ()
-        if prompt is None
-        else (prompt,)
-        if isinstance(prompt, ManagedPrompt)
-        else tuple(prompt)
-    )
+    prompts = managed_prompts(prompt)
     return _Run(
         use_case=use_case,
         attribution=attribution,
@@ -311,7 +301,9 @@ async def run(  # noqa: PLR0913
         instructions' and a user message template's). The run links each version
         to the trace and puts the first prompt's name and version on the result
         and in the trace metadata; an embedded default used because the registry
-        was unreachable marks the result and trace ``embedded_prompt``.
+        was unreachable marks the result and trace ``embedded_prompt``. When the
+        run sent other text in place of a prompt, pass it marked with
+        ``ManagedPrompt.with_override``, first.
     :returns: the result.
     :rtype: LLMResult
     :raises LLMError: on a model failure, invalid output, a content filter, or an
