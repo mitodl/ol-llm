@@ -26,6 +26,9 @@ USE_CASE_HEADER = "X-OL-LLM-Use-Case"
 
 MetadataValue = str | int | float | bool
 
+UNKNOWN_PROMPT_FIELD = "unknown"
+"""The override keys' value for a replaced prompt with no name or version."""
+
 
 @dataclass(frozen=True, kw_only=True)
 class Attribution:
@@ -117,6 +120,7 @@ def trace_fields(  # noqa: PLR0913
     model_tags: Sequence[str] = (),
     prompt_name: str | None = None,
     prompt_version: str | None = None,
+    prompt_override: bool = False,
 ) -> TraceFields:
     """Build the root-trace fields for one run.
 
@@ -131,6 +135,10 @@ def trace_fields(  # noqa: PLR0913
         ``ol_llm.models.catalog_tags``.
     :param prompt_name: the managed prompt the run uses, if any.
     :param prompt_version: that prompt's version, when known.
+    :param prompt_override: whether a per-request override replaced that prompt's
+        text; marks the trace with ``prompt_override`` metadata and tag, and names
+        the replaced prompt as ``prompt_override_name`` and
+        ``prompt_override_version``.
     :returns: the fields to open the root trace with.
     :rtype: TraceFields
     """
@@ -150,6 +158,15 @@ def trace_fields(  # noqa: PLR0913
         metadata["prompt_name"] = prompt_name
     if prompt_version is not None:
         metadata["prompt_version"] = prompt_version
+    if prompt_override:
+        # Under their own keys too: a later call in a caller's trace replaces
+        # prompt_name and prompt_version there, and these must still name what
+        # the override replaced.
+        # Both are always written, so neither keeps a value from an earlier
+        # override in the same trace.
+        metadata["prompt_override"] = True
+        metadata["prompt_override_name"] = prompt_name or UNKNOWN_PROMPT_FIELD
+        metadata["prompt_override_version"] = prompt_version or UNKNOWN_PROMPT_FIELD
     return TraceFields(
         project_name=use_case.app,
         environment=environment,
@@ -158,6 +175,7 @@ def trace_fields(  # noqa: PLR0913
             f"use_case:{use_case.name}",
             f"env:{environment}",
             *model_tags,
+            *(("prompt_override:true",) if prompt_override else ()),
         ),
         metadata=metadata,
         thread_id=attribution.thread_id,

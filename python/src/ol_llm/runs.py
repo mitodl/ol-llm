@@ -59,15 +59,17 @@ from ol_llm.models import (
     usage_limits,
 )
 from ol_llm.policy import UseCase
-from ol_llm.prompts import ManagedPrompt
-from ol_llm.traces import TracedCall, mark_degraded
+from ol_llm.traces import (
+    Prompts,
+    TracedCall,
+    managed_prompts,
+    mark_degraded,
+    prompt_degraded_reasons,
+)
 from ol_llm.tracing import enabled
 
 OutputT = TypeVar("OutputT")
 DepsT = TypeVar("DepsT")
-
-Prompts = ManagedPrompt[Any] | Sequence[ManagedPrompt[Any]] | None
-"""The managed prompt a run used, or several; the first names the run."""
 
 
 def _root_input(user_prompt: str | None) -> None:
@@ -145,8 +147,7 @@ class _Run(TracedCall, Generic[OutputT]):
         reasons: list[DegradedReason] = []
         if model != self.use_case.model:
             reasons.append("fallback_model")
-        for prompt in self.prompts:
-            reasons.extend(prompt.degraded_reasons)
+        reasons.extend(prompt_degraded_reasons(self.prompts))
         output = result.output
         if self.postprocess is not None:
             processed = self.postprocess(output)
@@ -263,13 +264,7 @@ def _start(
         msg = f"{agent!r} has no model from ol_llm.build_model"
         raise TypeError(msg)
     use_case = call_site(agent.model)
-    prompts = (
-        ()
-        if prompt is None
-        else (prompt,)
-        if isinstance(prompt, ManagedPrompt)
-        else tuple(prompt)
-    )
+    prompts = managed_prompts(prompt)
     return _Run(
         use_case=use_case,
         attribution=attribution,
@@ -311,12 +306,15 @@ async def run(  # noqa: PLR0913
         instructions' and a user message template's). The run links each version
         to the trace and puts the first prompt's name and version on the result
         and in the trace metadata; an embedded default used because the registry
-        was unreachable marks the result and trace ``embedded_prompt``.
+        was unreachable marks the result and trace ``embedded_prompt``. When the
+        run sent other text in place of a prompt, pass it marked with
+        ``ManagedPrompt.with_override``, first.
     :returns: the result.
     :rtype: LLMResult
     :raises LLMError: on a model failure, invalid output, a content filter, or an
         exceeded usage limit.
     :raises TypeError: if the agent's model did not come from ``build_model``.
+    :raises ValueError: if a prompt other than the first is marked overridden.
     """
     state = _start(agent, attribution, postprocess, prompt)
     results: list[LLMResult[OutputT]] = []
@@ -400,6 +398,7 @@ async def run_stream(  # noqa: PLR0913
     :raises LLMError: on a model failure, invalid output, a content filter, or an
         exceeded usage limit.
     :raises TypeError: if the agent's model did not come from ``build_model``.
+    :raises ValueError: if a prompt other than the first is marked overridden.
     """
     state = _start(agent, attribution, postprocess, prompt)
     with (
@@ -520,8 +519,8 @@ async def complete(  # noqa: PLR0913
     :raises LLMError: on a model failure, invalid output, a content filter, or an
         exceeded usage limit.
     :raises ValueError: if ``NativeOutput`` is asked of a model that lacks it,
-        ``model_settings`` sets what the library owns, or ``build_model`` rejects
-        the use case.
+        ``model_settings`` sets what the library owns, ``build_model`` rejects
+        the use case, or a prompt other than the first is marked overridden.
     """
     agent, user_prompt, history = _completion(
         use_case,

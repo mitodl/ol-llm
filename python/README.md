@@ -258,9 +258,22 @@ Passing the prompt to `complete`, `run`, or `run_stream` links its version to th
 `prompt_version` on the result and in the trace metadata. A run that renders several managed
 prompts, e.g. the instructions and a user message template, passes them as a list,
 `prompt=[system, update]`: every version is linked, an embedded default among them marks the
-run degraded, and the first names the result and the trace metadata. A call site that is not built on
-PydanticAI gets the link by calling `get_prompt` inside its own `@opik.track`, and marks a
-fallback itself with `degraded_metadata(prompt.degraded_reasons)`.
+run degraded, and the first names the result and the trace metadata. A LangChain or LangGraph
+call site passes `prompt=` to `traced_chat` for the same link and metadata. Any other call site
+that is not built on PydanticAI gets the link by calling `get_prompt` inside its own
+`@opik.track`, and marks a fallback itself with `degraded_metadata(prompt.degraded_reasons)`.
+
+A call that sends other text in place of a managed prompt, e.g. a staff-only instructions field,
+passes the prompt it replaced as `prompt=prompt.with_override()`, first when there are several.
+The trace then carries `prompt_override: true` in its metadata and the tag
+`prompt_override:true`, and names the replaced version as `prompt_override_name` and
+`prompt_override_version` (`prompt_name` and `prompt_version` name it too, until a later call
+in the same trace names its own). The call does not link that version to the trace, so a
+prompt fetched before the trace opens stays off the version's traces in Opik; `get_prompt`
+inside the trace has already linked it. Online scoring rules and dataset queries exclude the
+tag (lifecycle spec §3 item 7). A call continuing a trace from another process (Opik's
+distributed headers) has no trace here to mark, so the marker and tag land on its span only and
+the upstream trace stays eligible; make the override in the process that opens the trace.
 
 `ChatTemplate(messages=[...])` declares a chat prompt; text or chat is fixed per prompt name.
 Templates are mustache (`{{key}}`, every placeholder must be given) unless declared

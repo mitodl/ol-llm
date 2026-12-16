@@ -28,9 +28,11 @@ from ol_llm import (
     PostProcessed,
     TextTemplate,
     UseCase,
+    complete_sync,
     get_prompt,
     models,
     run,
+    run_stream,
     run_sync,
     tracing,
 )
@@ -906,6 +908,183 @@ def test_a_nested_run_names_its_prompt_on_the_callers_trace(
     assert trace.metadata is not None
     assert trace.metadata["prompt_name"] == "summary"
     assert trace.metadata["prompt_version"] == "v1"
+
+
+def _registry_summary(prompt_library: PromptLibrary) -> ManagedPrompt[TextTemplate]:
+    prompt_library.add("summary", "Summarize.", environments=("production",))
+    return get_prompt(
+        "summary",
+        app="mit-learn",
+        default=TextTemplate(template="Summarize."),
+        environment="production",
+    )
+
+
+def test_an_overridden_prompt_marks_the_trace_and_is_not_linked(
+    prompt_library: PromptLibrary,
+) -> None:
+    """Lifecycle spec §3 item 7: the trace says an override replaced the prompt,
+    names the version it replaced, and stays off that version's traces.
+    """
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"), instructions="Staff instructions.")
+
+    with opik.record_traces_locally() as storage:
+        result = run_sync(agent, "hi", prompt=prompt.with_override())
+        [trace] = storage.trace_trees
+
+    assert (result.prompt_name, result.prompt_version) == ("summary", "v1")
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override"] is True
+    assert trace.metadata["prompt_name"] == "summary"
+    assert trace.metadata["prompt_version"] == "v1"
+    assert "opik_prompts" not in trace.metadata
+    assert "prompt_override:true" in (trace.tags or [])
+
+
+def test_a_prompt_without_an_override_carries_no_override_marker(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"), instructions=prompt.format())
+
+    with opik.record_traces_locally() as storage:
+        run_sync(agent, "hi", prompt=prompt)
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert "prompt_override" not in trace.metadata
+    assert not any(tag.startswith("prompt_override") for tag in trace.tags or [])
+
+
+def test_a_nested_run_marks_the_callers_trace_overridden(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"), instructions="Staff instructions.")
+
+    @opik.track(project_name="mit-learn")
+    def handler() -> None:
+        run_sync(agent, "hi", prompt=prompt.with_override())
+
+    with opik.record_traces_locally() as storage:
+        handler()
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override"] is True
+    assert trace.metadata["prompt_version"] == "v1"
+    assert "opik_prompts" not in trace.metadata
+    assert "prompt_override:true" in (trace.tags or [])
+
+
+def test_a_later_nested_run_keeps_the_replaced_prompt_named(
+    prompt_library: PromptLibrary,
+) -> None:
+    """A second run in the caller's trace names its own prompt there, so the
+    replaced one stays under its own keys.
+    """
+    summary = _registry_summary(prompt_library)
+    title = ManagedPrompt(
+        name="title",
+        template=TextTemplate(template="Title it.", version="v4"),
+        source="embedded",
+    )
+    agent = agent_for(SUMMARY, replying("ok"))
+
+    @opik.track(project_name="mit-learn")
+    def handler() -> None:
+        run_sync(agent, "hi", prompt=summary.with_override())
+        run_sync(agent, "hi", prompt=title)
+
+    with opik.record_traces_locally() as storage:
+        handler()
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override"] is True
+    assert trace.metadata["prompt_override_name"] == "summary"
+    assert trace.metadata["prompt_override_version"] == "v1"
+    assert trace.metadata["prompt_name"] == "title"
+
+
+def test_a_later_unversioned_override_does_not_keep_the_earlier_version(
+    prompt_library: PromptLibrary,
+) -> None:
+    summary = _registry_summary(prompt_library)
+    title = ManagedPrompt(
+        name="title",
+        template=TextTemplate(template="Title it."),
+        source="embedded",
+    )
+    agent = agent_for(SUMMARY, replying("ok"))
+
+    @opik.track(project_name="mit-learn")
+    def handler() -> None:
+        run_sync(agent, "hi", prompt=summary.with_override())
+        run_sync(agent, "hi", prompt=title.with_override())
+
+    with opik.record_traces_locally() as storage:
+        handler()
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override_name"] == "title"
+    assert trace.metadata["prompt_override_version"] == "unknown"
+
+
+@pytest.mark.parametrize("entry", ["complete", "stream"])
+def test_every_entry_point_marks_an_override(
+    prompt_library: PromptLibrary, entry: str
+) -> None:
+    prompt = _registry_summary(prompt_library).with_override()
+
+    with opik.record_traces_locally() as storage:
+        if entry == "complete":
+            with override_models(replying("ok")):
+                complete_sync(SUMMARY, "hi", instructions="Staff.", prompt=prompt)
+        else:
+            agent = agent_for(
+                SUMMARY, TestModel(custom_output_text="ok"), instructions="Staff."
+            )
+
+            async def stream() -> None:
+                async with run_stream(agent, "hi", prompt=prompt) as streamed:
+                    await streamed.result()
+
+            asyncio.run(stream())
+        [trace] = storage.trace_trees
+
+    assert trace.metadata is not None
+    assert trace.metadata["prompt_override"] is True
+    assert trace.metadata["prompt_override_name"] == "summary"
+    assert "opik_prompts" not in trace.metadata
+    assert "prompt_override:true" in (trace.tags or [])
+
+
+def test_an_overridden_embedded_default_does_not_degrade_the_run() -> None:
+    """The embedded text was not sent, so it does not mark the result."""
+    prompt = ManagedPrompt(
+        name="summary",
+        template=TextTemplate(template="Summarize.", version="v3"),
+        source="embedded",
+        degraded_reasons=("embedded_prompt",),
+    )
+    agent = agent_for(SUMMARY, replying("ok"), instructions="Staff.")
+
+    result = run_sync(agent, "hi", prompt=prompt.with_override())
+
+    assert not result.degraded
+
+
+def test_an_overridden_prompt_after_the_first_is_refused(
+    prompt_library: PromptLibrary,
+) -> None:
+    prompt = _registry_summary(prompt_library)
+    agent = agent_for(SUMMARY, replying("ok"))
+
+    with pytest.raises(ValueError, match="override replaced first"):
+        run_sync(agent, "hi", prompt=[prompt, prompt.with_override()])
 
 
 @pytest.mark.parametrize("sync", [False, True])

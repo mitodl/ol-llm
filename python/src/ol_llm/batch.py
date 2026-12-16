@@ -29,6 +29,7 @@ from ol_llm.attribution import DegradedReason
 from ol_llm.errors import LLMError, LLMRateLimited, LLMRejected, LLMUnavailable
 from ol_llm.policy import UseCase
 from ol_llm.prompts import ManagedPrompt
+from ol_llm.traces import prompt_degraded_reasons
 
 if TYPE_CHECKING:
     from ol_llm.runs import LLMResult
@@ -127,7 +128,9 @@ class BatchKeys:
             idempotency_key=self.key(row_input),
             model=result.model,
             degraded_reasons=tuple(
-                dict.fromkeys((*result.degraded_reasons, *self.prompt.degraded_reasons))
+                dict.fromkeys(
+                    (*result.degraded_reasons, *prompt_degraded_reasons([self.prompt]))
+                )
             ),
             prompt_name=self.prompt.name,
             prompt_version=self.prompt.version,

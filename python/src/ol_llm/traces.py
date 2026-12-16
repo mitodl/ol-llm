@@ -53,6 +53,52 @@ from ol_llm.tracing import call_context as _current_call
 
 _T = TypeVar("_T")
 
+Prompts = ManagedPrompt[Any] | Sequence[ManagedPrompt[Any]] | None
+"""The managed prompt a call used, or several; the first names the call."""
+
+
+def managed_prompts(prompt: Prompts) -> tuple[ManagedPrompt[Any], ...]:
+    """Return a call's ``prompt=`` argument as a tuple, the naming prompt first.
+
+    :param prompt: one prompt, several, or ``None``.
+    :returns: the prompts.
+    :rtype: tuple[ManagedPrompt, ...]
+    :raises ValueError: if a prompt other than the first is marked overridden, since
+        only the first is named on the trace as the one an override replaced.
+    """
+    prompts = (
+        ()
+        if prompt is None
+        else (prompt,)
+        if isinstance(prompt, ManagedPrompt)
+        else tuple(prompt)
+    )
+    if any(later.overridden for later in prompts[1:]):
+        msg = "Pass the prompt an override replaced first, so the trace names it"
+        raise ValueError(msg)
+    return prompts
+
+
+def prompt_degraded_reasons(
+    prompts: Sequence[ManagedPrompt[Any]],
+) -> tuple[DegradedReason, ...]:
+    """Return why the prompts a call sent degrade its result.
+
+    A prompt an override replaced was not sent, so its reasons (an embedded default,
+    say) do not apply.
+
+    :param prompts: the call's managed prompts.
+    :rtype: tuple[DegradedReason, ...]
+    """
+    return tuple(
+        dict.fromkeys(
+            reason
+            for prompt in prompts
+            if not prompt.overridden
+            for reason in prompt.degraded_reasons
+        )
+    )
+
 
 def mark_degraded(reasons: Sequence[DegradedReason]) -> None:
     """Mark the current call's result degraded, on its span and for destinations.
@@ -87,8 +133,9 @@ class TracedCall:
     :param attribution: the per-call fields.
     :param fields: what the call span is opened with.
     :param traced: whether tracing was on when the call started.
-    :param prompts: the managed prompts the call uses, each linked to its trace.
-        The first names the call in the trace metadata.
+    :param prompts: the managed prompts the call uses, each linked to its trace
+        unless an override replaced it. The first names the call in the trace
+        metadata.
     """
 
     use_case: UseCase
@@ -125,6 +172,7 @@ class TracedCall:
             model_tags=model_tags,
             prompt_name=prompt.name if prompt else None,
             prompt_version=prompt.version if prompt else None,
+            prompt_override=prompt.overridden if prompt else False,
         )
 
     def track_async(

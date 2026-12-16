@@ -32,7 +32,7 @@ import time
 from collections import OrderedDict
 from collections.abc import Hashable
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Generic, Literal, cast, overload
 
 from ol_llm.attribution import DegradedReason
@@ -102,6 +102,8 @@ class ManagedPrompt(Generic[TemplateT]):
     :param registry_ref: the registry's own object for this version, for the trace
         link; ``None`` for the embedded default or a registry with no such link.
         Opaque to callers.
+    :param overridden: whether the call sent other text in this prompt's place; set
+        by ``with_override``.
     """
 
     name: str
@@ -109,6 +111,23 @@ class ManagedPrompt(Generic[TemplateT]):
     source: PromptSource
     degraded_reasons: tuple[DegradedReason, ...] = ()
     registry_ref: object | None = field(default=None, repr=False, compare=False)
+    overridden: bool = False
+
+    def with_override(self) -> "ManagedPrompt[TemplateT]":
+        """Return this prompt marked as replaced by a per-request override.
+
+        Pass it as ``prompt=`` when the call sends other text in its place, e.g. a
+        staff-only instructions field. The call's trace then carries
+        ``prompt_override=true`` in its metadata and the tag ``prompt_override:true``
+        for scoring rules and datasets to leave out, with this prompt's name and
+        version as ``prompt_override_name`` and ``prompt_override_version``
+        (lifecycle spec §3 item 7). The call does not link the version to the trace;
+        ``get_prompt`` already has if it fetched this prompt inside the same trace.
+
+        :returns: a copy marked ``overridden``.
+        :rtype: ManagedPrompt
+        """
+        return replace(self, overridden=True)
 
     @property
     def version(self) -> str | None:
@@ -227,12 +246,13 @@ def get_prompt(
 def attach_prompt(prompt: ManagedPrompt[Any]) -> None:
     """Link a fetched prompt's version to the current trace and span.
 
-    Does nothing for the embedded default, for a registry with no trace link, or
-    outside a trace.
+    Does nothing for the embedded default, for a registry with no trace link, for a
+    prompt an override replaced (``ManagedPrompt.with_override``), or outside a
+    trace.
 
     :param prompt: the prompt.
     """
-    if prompt.registry_ref is not None:
+    if prompt.registry_ref is not None and not prompt.overridden:
         prompt_registry().link(prompt.registry_ref)
 
 
