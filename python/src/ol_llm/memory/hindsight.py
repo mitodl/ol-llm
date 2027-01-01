@@ -234,7 +234,7 @@ class _Transport:
 def _api_client(base_url: str, http: httpx2.AsyncClient) -> ApiClient:
     client = ApiClient(Configuration(host=base_url.rstrip("/")))
     # ApiClient only calls request() and close() on it, which _Transport provides.
-    client.rest_client = _Transport(http)  # type: ignore[assignment]
+    client.rest_client = _Transport(http)
     return client
 
 
